@@ -16,19 +16,37 @@ one lists the files in the top-level directory, the other lists the files under 
 Then summarize both results in one line.";
 
 const TIMEOUT: Duration = Duration::from_secs(300);
-const USAGE: &str = "usage: copilot-hive tui [--config FILE]\n       copilot-hive spike [--cwd DIR] [--out FILE] [PROMPT]";
+const USAGE: &str = "usage: copilot-hive tui [--config FILE] [--here]\n       copilot-hive spike [--cwd DIR] [--out FILE] [PROMPT]";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("tui") => {
-            let path = match (args.next().as_deref(), args.next()) {
-                (Some("--config"), Some(p)) => p.into(),
-                (None, _) => config::default_path()?,
-                _ => bail!(USAGE),
+            let mut path = None;
+            let mut here = false;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--config" => path = Some(args.next().context(USAGE)?.into()),
+                    "--here" => here = true,
+                    _ => bail!(USAGE),
+                }
+            }
+            let path = match path {
+                Some(p) => p,
+                None => config::default_path()?,
             };
-            tui::run(config::load(&path)?).await
+            let mut projects = match config::load(&path) {
+                Ok(p) => p,
+                Err(_) if here => vec![],
+                Err(e) => return Err(e),
+            };
+            let focus = if here {
+                config::add_cwd(&mut projects)?
+            } else {
+                0
+            };
+            tui::run(projects, focus).await
         }
         Some("spike") => spike(args).await,
         _ => bail!(USAGE),

@@ -39,6 +39,32 @@ pub fn parse(text: &str) -> Result<Vec<Project>> {
     Ok(c.projects)
 }
 
+/// Adds the current directory as a project unless a configured one already points to it.
+/// Returns the index of that project.
+pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .context("cannot resolve current directory")?;
+    if let Some(i) = projects
+        .iter()
+        .position(|p| std::fs::canonicalize(&p.path).is_ok_and(|x| x == cwd))
+    {
+        return Ok(i);
+    }
+    let name = cwd
+        .file_name()
+        .map_or_else(|| "cwd".into(), |n| n.to_string_lossy().into_owned());
+    projects.push(Project {
+        name,
+        path: cwd,
+        group: None,
+        allow_all: false,
+        model: None,
+        agent_models: BTreeMap::new(),
+    });
+    Ok(projects.len() - 1)
+}
+
 pub fn load(path: &std::path::Path) -> Result<Vec<Project>> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read config {}", path.display()))?;
@@ -65,6 +91,14 @@ mod tests {
         assert_eq!(p[0].agent_models["explore"], "h");
         let p = parse("[[projects]]\nname=\"a\"\npath=\"/x\"").unwrap();
         assert!(!p[0].allow_all && p[0].model.is_none() && p[0].agent_models.is_empty());
+    }
+
+    #[test]
+    fn add_cwd_appends_once() {
+        let mut p = vec![];
+        assert_eq!(add_cwd(&mut p).unwrap(), 0);
+        assert_eq!(add_cwd(&mut p).unwrap(), 0);
+        assert_eq!(p.len(), 1);
     }
 
     #[test]

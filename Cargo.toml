@@ -3,7 +3,6 @@ name = "copilot-hive"
 version = "1.1.0"
 edition = "2024"
 description = "Multi-project TUI and agent dashboard for GitHub Copilot CLI"
-homepage = "https://github.com/EstebanSalmeron/CopilotHive"
 repository = "https://github.com/EstebanSalmeron/CopilotHive"
 
 [dependencies]
