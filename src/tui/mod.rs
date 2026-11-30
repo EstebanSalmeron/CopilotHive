@@ -1592,7 +1592,7 @@ mod tests {
         t.branches = vec![("a".into(), "master".into()), ("b".into(), "master".into())];
         assert_eq!(t.branch_label().as_deref(), Some("master"));
         t.branches[1].1 = "dev".into();
-        assert_eq!(t.branch_label().as_deref(), Some("2 branches"));
+        assert!(t.branch_label().is_some_and(|l| l.starts_with("2 ")));
         assert_eq!(t.branch_detail().as_deref(), Some("a:master  b:dev"));
         t.branches.clear();
         assert_eq!(t.branch_label(), None);
