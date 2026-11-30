@@ -130,6 +130,36 @@ pub fn root() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".copilot/session-state"))
 }
 
+/// Distinct existing folders that have past sessions, as `(cwd, updated_at)` newest first.
+pub fn folders(root: &Path) -> Vec<(String, String)> {
+    let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = d.path();
+        if !dir.join("events.jsonl").is_file() {
+            continue;
+        }
+        let Ok(yaml) = std::fs::read_to_string(dir.join("workspace.yaml")) else {
+            continue;
+        };
+        let field = |k: &str| {
+            yaml.lines()
+                .find_map(|l| l.strip_prefix(k)?.strip_prefix(':'))
+                .map(|v| v.trim().trim_matches(['"', '\'']).to_string())
+        };
+        let Some(cwd) = field("cwd").filter(|c| Path::new(c).is_dir()) else {
+            continue;
+        };
+        let at = field("updated_at").unwrap_or_default();
+        let e = seen.entry(cwd).or_default();
+        if at > *e {
+            *e = at;
+        }
+    }
+    let mut out: Vec<(String, String)> = seen.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 /// Sessions whose `cwd` is `cwd`, newest first. Sessions without events are skipped.
 pub fn list(root: &Path, cwd: &str) -> Vec<SessionInfo> {
     let mut out: Vec<SessionInfo> = std::fs::read_dir(root)
@@ -230,6 +260,39 @@ pub fn load(events: &Path) -> Result<Vec<Entry>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn folders_are_distinct_existing_and_newest_first() {
+        let base = std::env::temp_dir().join(format!("hive-folders-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let root = base.join("root");
+        let mk = |id: &str, cwd: &str, upd: &str| {
+            let d = root.join(id);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("events.jsonl"), "").unwrap();
+            fs::write(
+                d.join("workspace.yaml"),
+                format!("id: {id}\ncwd: {cwd}\nupdated_at: {upd}\n"),
+            )
+            .unwrap();
+        };
+        let (sa, sb) = (a.to_string_lossy(), b.to_string_lossy());
+        mk("1", &sa, "2026-01-01");
+        mk("2", &sa, "2026-03-01");
+        mk("3", &sb, "2026-02-01");
+        mk("4", "/nonexistent/hive", "2026-04-01");
+        let got = folders(&root);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(
+            got,
+            vec![
+                (sa.to_string(), "2026-03-01".to_string()),
+                (sb.to_string(), "2026-02-01".to_string())
+            ]
+        );
+    }
 
     #[test]
     fn lists_by_cwd_and_loads_root_conversation() {

@@ -9,9 +9,15 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::{Clear, Padding, Paragraph};
 
+/// What `Enter` does: switch to an open tab, or open a folder that only has past sessions.
+#[derive(Clone)]
+pub(super) enum Target {
+    Tab(usize),
+    Folder(String),
+}
+
 pub(super) struct Item {
-    /// Index into `App::tabs`.
-    pub(super) tab: usize,
+    pub(super) target: Target,
     pub(super) name: String,
     pub(super) group: Option<String>,
 }
@@ -19,7 +25,7 @@ pub(super) struct Item {
 pub(super) enum Action {
     None,
     Close,
-    Go(usize),
+    Go(Target),
 }
 
 pub(super) struct Jump {
@@ -67,7 +73,7 @@ impl Jump {
             KeyCode::Esc => return Action::Close,
             KeyCode::Enter => {
                 if let Some(&i) = self.vis.get(self.sel) {
-                    return Action::Go(self.items[i].tab);
+                    return Action::Go(self.items[i].target.clone());
                 }
             }
             KeyCode::Up | KeyCode::BackTab => self.sel = self.sel.saturating_sub(1),
@@ -127,8 +133,8 @@ impl Jump {
         ]));
         lines.push(Line::styled(
             tr(
-                "Enter abrir · ↑↓ mover · Esc limpiar/cerrar",
-                "Enter open · ↑↓ move · Esc clear/close",
+                "Enter abrir · ↺ = reanudar sesión pasada · ↑↓ mover · Esc limpiar/cerrar",
+                "Enter open · ↺ = resume past session · ↑↓ move · Esc clear/close",
             ),
             fg(c_dim()),
         ));
@@ -152,7 +158,7 @@ mod tests {
 
     fn jump() -> Jump {
         let it = |tab, n: &str| Item {
-            tab,
+            target: Target::Tab(tab),
             name: n.into(),
             group: None,
         };
@@ -169,7 +175,10 @@ mod tests {
         for c in "cbf".chars() {
             j.on_key(KeyCode::Char(c));
         }
-        assert!(matches!(j.on_key(KeyCode::Enter), Action::Go(1)));
+        assert!(matches!(
+            j.on_key(KeyCode::Enter),
+            Action::Go(Target::Tab(1))
+        ));
     }
 
     #[test]

@@ -828,10 +828,16 @@ impl App {
             match j.on_key(code) {
                 jump::Action::None => {}
                 jump::Action::Close => self.jump = None,
-                jump::Action::Go(i) => {
+                jump::Action::Go(jump::Target::Tab(i)) => {
                     self.jump = None;
                     self.current = i;
                     self.empty_view = None;
+                }
+                jump::Action::Go(jump::Target::Folder(cwd)) => {
+                    self.jump = None;
+                    self.empty_view = None;
+                    self.open_dir(PathBuf::from(&cwd));
+                    self.open_history_of(Some(cwd));
                 }
             }
             return false;
@@ -1071,18 +1077,7 @@ impl App {
                 self.open = Some(b);
                 spawn_read_dir(req, dir, false, &self.tx);
             }
-            KeyCode::Char('H') => {
-                let (h, req) = history::History::open(&t.name);
-                let cwd = t.cwd.clone();
-                let tx = self.tx.clone();
-                self.history = Some(h);
-                tokio::task::spawn_blocking(move || {
-                    let sessions = crate::history::root()
-                        .map(|r| crate::history::list(&r, &cwd))
-                        .unwrap_or_default();
-                    let _ = tx.send((0, Msg::History(history::Loaded::List(req, sessions))));
-                });
-            }
+            KeyCode::Char('H') => self.open_history(),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('C') => self.confirm = Some(Confirm::Clear),
             KeyCode::Char('R') => self.confirm = Some(Confirm::Restart),
@@ -1216,17 +1211,63 @@ impl App {
         changed
     }
 
+    /// Opens the past-sessions list for the current tab's folder.
+    fn open_history(&mut self) {
+        self.open_history_of(None);
+    }
+
+    /// `recorded` is the folder exactly as Copilot stored it (the tab's `cwd` is canonicalized).
+    fn open_history_of(&mut self, recorded: Option<String>) {
+        let t = &self.tabs[self.current];
+        let (h, req) = history::History::open(&t.name);
+        let cwd = recorded.unwrap_or_else(|| t.cwd.clone());
+        let tx = self.tx.clone();
+        self.history = Some(h);
+        tokio::task::spawn_blocking(move || {
+            let sessions = crate::history::root()
+                .map(|r| crate::history::list(&r, &cwd))
+                .unwrap_or_default();
+            let _ = tx.send((0, Msg::History(history::Loaded::List(req, sessions))));
+        });
+    }
+
     fn open_jump(&mut self) {
-        let items = self
+        let mut items: Vec<jump::Item> = self
             .tabs
             .iter()
             .enumerate()
             .map(|(tab, t)| jump::Item {
-                tab,
+                target: jump::Target::Tab(tab),
                 name: t.name.clone(),
                 group: t.group.clone(),
             })
             .collect();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let folders = crate::history::root()
+            .map(|r| crate::history::folders(&r))
+            .unwrap_or_default();
+        for (cwd, _) in folders {
+            let open = self
+                .tabs
+                .iter()
+                .any(|t| t.cwd == cwd || t.extra_dirs.contains(&cwd));
+            if open {
+                continue;
+            }
+            let name = std::path::Path::new(&cwd)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| cwd.clone());
+            let shown = match cwd.strip_prefix(&home) {
+                Some(rest) if !home.is_empty() => format!("~{rest}"),
+                _ => cwd.clone(),
+            };
+            items.push(jump::Item {
+                target: jump::Target::Folder(cwd),
+                name,
+                group: Some(format!("↺ {shown}")),
+            });
+        }
         self.jump = Some(jump::Jump::new(items));
     }
 
