@@ -125,7 +125,7 @@ impl Scroll {
 struct Cache {
     width: usize,
     rev: u64,
-    light: bool,
+    theme: u8,
     lines: Vec<Line<'static>>,
 }
 
