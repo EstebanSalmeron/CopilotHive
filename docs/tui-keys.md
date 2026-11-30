@@ -51,6 +51,8 @@
 
 ## Allow all, modelos y dashboard
 
+- **Rama git**: cada pestaña muestra `⎇ <rama>` (o el hash corto si HEAD está desacoplado) junto al nombre, y la pestaña activa también al inicio de la barra de info. Se lee de `.git/HEAD` (también en worktrees) y se refresca cada ~1 s; sin repositorio no se muestra nada.
+
 - **Allow all**: envía `session/set_config_option allow_all on|off` a Copilot y, como respaldo, la TUI aprueba sola cada permiso (queda una nota `⚡ auto-aprobado` en la transcripción). Indicador `⚡ ALLOW ALL` parpadeante en la barra y `⚡` en la pestaña. Es por sesión.
 - **Modelo / effort**: las listas salen de las `configOptions` de ACP; la UI se actualiza con `config_option_update`. `reasoning_effort` solo existe para modelos que lo soportan.
 - **Modelo obligatorio por subagente** 🔒: se escribe en `~/.copilot/settings.json` → `subagents.agents.<nombre>` con `modelPolicy: "required"` (lo mismo que hace `/subagents`). Es **global del usuario**, no por proyecto. El `model:` del frontmatter de `.github/agents/*.md` es solo un valor por defecto: se muestra pero no se edita. Un cambio vale para subagentes que se lancen después; no está verificado que una sesión ya abierta relea el fichero.

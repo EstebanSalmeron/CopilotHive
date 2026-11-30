@@ -8,6 +8,7 @@ macro_rules! tr_fmt {
 
 mod clipboard;
 mod dashboard;
+mod gitbranch;
 mod history;
 mod input;
 mod jump;
@@ -135,6 +136,8 @@ struct Tab {
     task: Option<tokio::task::AbortHandle>,
     name: String,
     cwd: String,
+    /// Git branch of `cwd`, refreshed about once a second.
+    branch: Option<String>,
     sid: Option<String>,
     items: Vec<Item>,
     rev: u64,
@@ -192,6 +195,7 @@ impl Tab {
             task: None,
             name,
             cwd: String::new(),
+            branch: None,
             sid: None,
             items: vec![],
             rev: 0,
@@ -1166,6 +1170,19 @@ impl App {
         self.current = self.tabs.len() - 1;
     }
 
+    /// Re-reads each tab's branch; true if any changed.
+    fn refresh_branches(&mut self) -> bool {
+        let mut changed = false;
+        for t in &mut self.tabs {
+            let b = gitbranch::current(&t.cwd);
+            if b != t.branch {
+                t.branch = b;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn open_jump(&mut self) {
         let items = self
             .tabs
@@ -1455,6 +1472,7 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
         tx,
         tick: 0,
     };
+    app.refresh_branches();
     struct MouseGuard;
     impl Drop for MouseGuard {
         fn drop(&mut self) {
@@ -1513,6 +1531,9 @@ async fn event_loop(
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             app.tick += 1;
+            if app.tick % 10 == 0 {
+                dirty |= app.refresh_branches();
+            }
             // Idle blink: redraw when the eyes close and when they reopen.
             dirty |= app.animating()
                 || app.tour.is_some()
