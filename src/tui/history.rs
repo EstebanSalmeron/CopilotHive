@@ -267,10 +267,10 @@ fn draw_viewer(v: &mut Viewer, f: &mut Frame, area: Rect) {
     let blk = block(title, c_accent());
     let inner = blk.inner(area);
     let width = inner.width.max(1) as usize;
-    let light = settings::light();
+    let theme = settings::theme_key();
     if v.cache
         .as_ref()
-        .is_none_or(|c| c.width != width || c.light != light)
+        .is_none_or(|c| c.width != width || c.theme != theme)
     {
         let mut lines = build_lines(&v.items, width);
         if lines.is_empty() {
@@ -285,7 +285,7 @@ fn draw_viewer(v: &mut Viewer, f: &mut Frame, area: Rect) {
         v.cache = Some(Cache {
             width,
             rev: 0,
-            light,
+            theme,
             lines,
         });
     }

@@ -1,4 +1,4 @@
-//! UI settings (theme, language): process-wide state, persistence and the settings menu.
+//! UI settings (theme, palette, language): process-wide state, persistence and the settings menu.
 use super::theme::*;
 use super::widgets::{block, centered};
 use ratatui::Frame;
@@ -13,11 +13,21 @@ use std::path::PathBuf;
 // Thread-local: all drawing happens on the UI thread, and tests stay isolated.
 thread_local! {
     static LIGHT: Cell<bool> = const { Cell::new(false) };
+    static CATPPUCCIN: Cell<bool> = const { Cell::new(false) };
     static EN: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn light() -> bool {
     LIGHT.get()
+}
+
+pub fn catppuccin() -> bool {
+    CATPPUCCIN.get()
+}
+
+/// Identifies the active palette so render caches can invalidate on change.
+pub fn theme_key() -> u8 {
+    u8::from(light()) | (u8::from(catppuccin()) << 1)
 }
 
 pub fn is_en() -> bool {
@@ -32,6 +42,7 @@ pub fn tr(es: &'static str, en: &'static str) -> &'static str {
 #[derive(Deserialize, Default)]
 struct Saved {
     theme: Option<String>,
+    palette: Option<String>,
     lang: Option<String>,
 }
 
@@ -46,6 +57,7 @@ pub fn load() {
         .and_then(|t| toml::from_str(&t).ok())
         .unwrap_or_default();
     LIGHT.set(saved.theme.as_deref() == Some("light"));
+    CATPPUCCIN.set(saved.palette.as_deref() == Some("catppuccin"));
     EN.set(saved.lang.as_deref() == Some("en"));
 }
 
@@ -58,10 +70,14 @@ fn save() -> std::io::Result<()> {
     }
     let theme = if light() { "light" } else { "dark" };
     let lang = if is_en() { "en" } else { "es" };
-    std::fs::write(p, format!("theme = \"{theme}\"\nlang = \"{lang}\"\n"))
+    let palette = if catppuccin() { "catppuccin" } else { "tokyo" };
+    std::fs::write(
+        p,
+        format!("theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\n"),
+    )
 }
 
-const ROWS: usize = 2;
+const ROWS: usize = 3;
 
 pub(super) struct Menu {
     sel: usize,
@@ -86,8 +102,10 @@ impl Menu {
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
                 if self.sel == 0 {
                     LIGHT.set(!light());
-                } else {
+                } else if self.sel == 1 {
                     EN.set(!is_en());
+                } else {
+                    CATPPUCCIN.set(!catppuccin());
                 }
                 self.error = save().err().map(|e| e.to_string());
             }
@@ -110,6 +128,14 @@ impl Menu {
             (
                 tr("Idioma", "Language"),
                 value(if is_en() { "English" } else { "Español" }),
+            ),
+            (
+                tr("Paleta", "Palette"),
+                value(if catppuccin() {
+                    "Catppuccin"
+                } else {
+                    "Tokyo Night"
+                }),
             ),
         ];
         let mut lines: Vec<Line<'static>> = rows
@@ -153,6 +179,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
 
     #[test]
     fn rows_toggle_theme_and_language() {
@@ -168,5 +195,19 @@ mod tests {
         m.on_key(KeyCode::Enter);
         assert_eq!((light(), is_en()), (l, e));
         assert!(m.on_key(KeyCode::Esc));
+    }
+
+    #[test]
+    fn palette_row_switches_to_catppuccin() {
+        let mut m = Menu::new();
+        let (c, key) = (catppuccin(), theme_key());
+        m.on_key(KeyCode::Down);
+        m.on_key(KeyCode::Down);
+        m.on_key(KeyCode::Enter);
+        assert_eq!(catppuccin(), !c);
+        assert_ne!(theme_key(), key);
+        assert_eq!(c_bg(), Color::Rgb(0x30, 0x34, 0x46));
+        m.on_key(KeyCode::Enter);
+        assert_eq!(catppuccin(), c);
     }
 }

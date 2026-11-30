@@ -1087,15 +1087,15 @@ fn draw_transcript(t: &mut Tab, f: &mut Frame, area: Rect, tick: u64, focused: b
         .into(),
         _ if t.items.is_empty() => welcome().into(),
         _ => {
-            let light = settings::light();
+            let theme = settings::theme_key();
             if t.cache
                 .as_ref()
-                .is_none_or(|c| c.width != width || c.rev != t.rev || c.light != light)
+                .is_none_or(|c| c.width != width || c.rev != t.rev || c.theme != theme)
             {
                 t.cache = Some(Cache {
                     width,
                     rev: t.rev,
-                    light,
+                    theme,
                     lines: build_lines(&t.items, width),
                 });
             }
