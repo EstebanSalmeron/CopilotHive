@@ -10,6 +10,7 @@ mod clipboard;
 mod dashboard;
 mod history;
 mod input;
+mod jump;
 mod markdown;
 mod mcp;
 mod modals;
@@ -456,6 +457,7 @@ pub struct App {
     settings: Option<settings::Menu>,
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
+    jump: Option<jump::Jump>,
     /// Tab that was current when the (empty) custom group was selected; see `custom_empty`.
     empty_view: Option<usize>,
     /// Number of sessions in sessions.toml, shown on the custom group chip.
@@ -572,6 +574,7 @@ impl App {
             || self.settings.is_some()
             || self.mcp.is_some()
             || self.multi.is_some()
+            || self.jump.is_some()
             || self.prompts.is_some()
             || self.tabs[self.current].perm.is_some()
     }
@@ -786,6 +789,18 @@ impl App {
                 mcp::Action::Apply => {
                     self.mcp = None;
                     self.restart_current(false);
+                }
+            }
+            return false;
+        }
+        if let Some(j) = &mut self.jump {
+            match j.on_key(code) {
+                jump::Action::None => {}
+                jump::Action::Close => self.jump = None,
+                jump::Action::Go(i) => {
+                    self.jump = None;
+                    self.current = i;
+                    self.empty_view = None;
                 }
             }
             return false;
@@ -1012,6 +1027,7 @@ impl App {
             KeyCode::Char('e') => self.open_selector(false),
             KeyCode::Char('g') => self.open_multi_picker(false),
             KeyCode::Char('G') => self.open_multi_picker(true),
+            KeyCode::Char('/') => self.open_jump(),
             KeyCode::Char('M') => self.mcp = Some(mcp::Menu::new(&t.name, &t.cwd)),
             KeyCode::Char('p') => {
                 let draft = t.editor.text.clone();
@@ -1148,6 +1164,20 @@ impl App {
         tab.group = self.tabs[self.current].group.clone();
         self.tabs.push(tab);
         self.current = self.tabs.len() - 1;
+    }
+
+    fn open_jump(&mut self) {
+        let items = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(tab, t)| jump::Item {
+                tab,
+                name: t.name.clone(),
+                group: t.group.clone(),
+            })
+            .collect();
+        self.jump = Some(jump::Jump::new(items));
     }
 
     /// Lists the single-project tabs (deduplicated by folder) for the multi-project picker.
@@ -1416,6 +1446,7 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
         settings: None,
         mcp: None,
         multi: None,
+        jump: None,
         empty_view: None,
         prompts: None,
         month_label: month.label,
@@ -1529,6 +1560,7 @@ mod tests {
             settings: None,
             mcp: None,
             multi: None,
+            jump: None,
             empty_view: None,
             prompts: None,
             month_label: crate::history::current_month().label,

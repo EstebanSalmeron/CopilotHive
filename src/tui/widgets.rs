@@ -271,6 +271,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     if let Some(m) = &app.multi {
         m.draw(f, area);
     }
+    if let Some(j) = &app.jump {
+        j.draw(f, area);
+    }
     if let Some(p) = &app.prompts {
         p.draw(f, area);
     }
@@ -1554,6 +1557,7 @@ fn draw_status(
         h.extend([
             ("g", tr("multi-sesión", "multi-session")),
             ("d", "dashboard"),
+            ("/", tr("buscar", "find")),
             ("o", tr("abrir", "open")),
             ("S", tr("ajustes", "settings")),
             ("M", "MCP"),

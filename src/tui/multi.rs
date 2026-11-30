@@ -126,7 +126,7 @@ enum View {
 
 /// Fuzzy score of `query` as a case-insensitive subsequence of `text`; `None` if it doesn't match.
 /// Consecutive characters and word starts score higher, gaps cost a little.
-fn fuzzy(query: &str, text: &str) -> Option<i32> {
+pub(super) fn fuzzy(query: &str, text: &str) -> Option<i32> {
     let hay: Vec<char> = text.to_lowercase().chars().collect();
     let (mut at, mut score, mut prev) = (0, 0, None::<usize>);
     for q in query.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
