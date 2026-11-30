@@ -271,6 +271,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     if let Some(m) = &app.multi {
         m.draw(f, area);
     }
+    if let Some(j) = &app.jump {
+        j.draw(f, area);
+    }
     if let Some(p) = &app.prompts {
         p.draw(f, area);
     }
@@ -356,6 +359,12 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
             })),
             Span::styled(format!(" {} ", t.name), base),
         ];
+        if let Some(b) = t.branch_label() {
+            label.push(Span::styled(
+                format!("⎇ {} ", trunc(&b, 24)),
+                fg(c_dim()).patch(Style::new().bg(if active { c_surface() } else { c_bg() })),
+            ));
+        }
         let subs = t.tree.active_subagents();
         if subs > 0 {
             label.push(Span::styled(
@@ -870,6 +879,10 @@ fn draw_info(t: &Tab, f: &mut Frame, area: Rect, tick: u64) {
         };
         spans.push(Span::styled(" ↯ ALLOW ALL ", bold(c_bg()).bg(c)));
         spans.push(Span::raw(" "));
+    }
+    if let Some(b) = t.branch_detail() {
+        spans.push(Span::styled(format!("⎇ {b}"), bold(c_accent())));
+        spans.push(sep());
     }
     match t.model() {
         Some(m) => {
@@ -1554,6 +1567,7 @@ fn draw_status(
         h.extend([
             ("g", tr("multi-sesión", "multi-session")),
             ("d", "dashboard"),
+            ("/", tr("buscar", "find")),
             ("o", tr("abrir", "open")),
             ("S", tr("ajustes", "settings")),
             ("M", "MCP"),

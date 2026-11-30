@@ -8,8 +8,10 @@ macro_rules! tr_fmt {
 
 mod clipboard;
 mod dashboard;
+mod gitbranch;
 mod history;
 mod input;
+mod jump;
 mod markdown;
 mod mcp;
 mod modals;
@@ -134,6 +136,8 @@ struct Tab {
     task: Option<tokio::task::AbortHandle>,
     name: String,
     cwd: String,
+    /// `(folder, branch)` for `cwd` and each extra dir inside a git repo, refreshed about once a second.
+    branches: Vec<(String, String)>,
     sid: Option<String>,
     items: Vec<Item>,
     rev: u64,
@@ -179,6 +183,33 @@ impl Drop for Tab {
 }
 
 impl Tab {
+    /// Compact branch label for the tab bar: the branch if every folder shares it, else a count.
+    fn branch_label(&self) -> Option<String> {
+        let (_, first) = self.branches.first()?;
+        if self.branches.iter().all(|(_, b)| b == first) {
+            Some(first.clone())
+        } else {
+            let mut distinct: Vec<&String> = self.branches.iter().map(|(_, b)| b).collect();
+            distinct.sort();
+            distinct.dedup();
+            Some(tr_fmt!("{} ramas", "{} branches", distinct.len()))
+        }
+    }
+
+    /// Full branch text for the info bar: one branch, or `folder:branch` per folder in multi sessions.
+    fn branch_detail(&self) -> Option<String> {
+        match self.branches.as_slice() {
+            [] => None,
+            [(_, b)] => Some(b.clone()),
+            all => Some(
+                all.iter()
+                    .map(|(d, b)| format!("{d}:{b}"))
+                    .collect::<Vec<_>>()
+                    .join("  "),
+            ),
+        }
+    }
+
     fn new(
         name: String,
         prompts: UnboundedSender<(String, Vec<String>)>,
@@ -191,6 +222,7 @@ impl Tab {
             task: None,
             name,
             cwd: String::new(),
+            branches: vec![],
             sid: None,
             items: vec![],
             rev: 0,
@@ -456,6 +488,7 @@ pub struct App {
     settings: Option<settings::Menu>,
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
+    jump: Option<jump::Jump>,
     /// Tab that was current when the (empty) custom group was selected; see `custom_empty`.
     empty_view: Option<usize>,
     /// Number of sessions in sessions.toml, shown on the custom group chip.
@@ -572,6 +605,7 @@ impl App {
             || self.settings.is_some()
             || self.mcp.is_some()
             || self.multi.is_some()
+            || self.jump.is_some()
             || self.prompts.is_some()
             || self.tabs[self.current].perm.is_some()
     }
@@ -786,6 +820,24 @@ impl App {
                 mcp::Action::Apply => {
                     self.mcp = None;
                     self.restart_current(false);
+                }
+            }
+            return false;
+        }
+        if let Some(j) = &mut self.jump {
+            match j.on_key(code) {
+                jump::Action::None => {}
+                jump::Action::Close => self.jump = None,
+                jump::Action::Go(jump::Target::Tab(i)) => {
+                    self.jump = None;
+                    self.current = i;
+                    self.empty_view = None;
+                }
+                jump::Action::Go(jump::Target::Folder(cwd)) => {
+                    self.jump = None;
+                    self.empty_view = None;
+                    self.open_dir(PathBuf::from(&cwd));
+                    self.open_history_of(Some(cwd));
                 }
             }
             return false;
@@ -1012,6 +1064,7 @@ impl App {
             KeyCode::Char('e') => self.open_selector(false),
             KeyCode::Char('g') => self.open_multi_picker(false),
             KeyCode::Char('G') => self.open_multi_picker(true),
+            KeyCode::Char('/') => self.open_jump(),
             KeyCode::Char('M') => self.mcp = Some(mcp::Menu::new(&t.name, &t.cwd)),
             KeyCode::Char('p') => {
                 let draft = t.editor.text.clone();
@@ -1024,18 +1077,7 @@ impl App {
                 self.open = Some(b);
                 spawn_read_dir(req, dir, false, &self.tx);
             }
-            KeyCode::Char('H') => {
-                let (h, req) = history::History::open(&t.name);
-                let cwd = t.cwd.clone();
-                let tx = self.tx.clone();
-                self.history = Some(h);
-                tokio::task::spawn_blocking(move || {
-                    let sessions = crate::history::root()
-                        .map(|r| crate::history::list(&r, &cwd))
-                        .unwrap_or_default();
-                    let _ = tx.send((0, Msg::History(history::Loaded::List(req, sessions))));
-                });
-            }
+            KeyCode::Char('H') => self.open_history(),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('C') => self.confirm = Some(Confirm::Clear),
             KeyCode::Char('R') => self.confirm = Some(Confirm::Restart),
@@ -1148,6 +1190,85 @@ impl App {
         tab.group = self.tabs[self.current].group.clone();
         self.tabs.push(tab);
         self.current = self.tabs.len() - 1;
+    }
+
+    /// Re-reads each tab's branch; true if any changed.
+    fn refresh_branches(&mut self) -> bool {
+        let mut changed = false;
+        for t in &mut self.tabs {
+            let b: Vec<(String, String)> = std::iter::once(&t.cwd)
+                .chain(&t.extra_dirs)
+                .filter_map(|d| {
+                    let name = std::path::Path::new(d).file_name()?.to_string_lossy();
+                    Some((name.into_owned(), gitbranch::current(d)?))
+                })
+                .collect();
+            if b != t.branches {
+                t.branches = b;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Opens the past-sessions list for the current tab's folder.
+    fn open_history(&mut self) {
+        self.open_history_of(None);
+    }
+
+    /// `recorded` is the folder exactly as Copilot stored it (the tab's `cwd` is canonicalized).
+    fn open_history_of(&mut self, recorded: Option<String>) {
+        let t = &self.tabs[self.current];
+        let (h, req) = history::History::open(&t.name);
+        let cwd = recorded.unwrap_or_else(|| t.cwd.clone());
+        let tx = self.tx.clone();
+        self.history = Some(h);
+        tokio::task::spawn_blocking(move || {
+            let sessions = crate::history::root()
+                .map(|r| crate::history::list(&r, &cwd))
+                .unwrap_or_default();
+            let _ = tx.send((0, Msg::History(history::Loaded::List(req, sessions))));
+        });
+    }
+
+    fn open_jump(&mut self) {
+        let mut items: Vec<jump::Item> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(tab, t)| jump::Item {
+                target: jump::Target::Tab(tab),
+                name: t.name.clone(),
+                group: t.group.clone(),
+            })
+            .collect();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let folders = crate::history::root()
+            .map(|r| crate::history::folders(&r))
+            .unwrap_or_default();
+        for (cwd, _) in folders {
+            let open = self
+                .tabs
+                .iter()
+                .any(|t| t.cwd == cwd || t.extra_dirs.contains(&cwd));
+            if open {
+                continue;
+            }
+            let name = std::path::Path::new(&cwd)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| cwd.clone());
+            let shown = match cwd.strip_prefix(&home) {
+                Some(rest) if !home.is_empty() => format!("~{rest}"),
+                _ => cwd.clone(),
+            };
+            items.push(jump::Item {
+                target: jump::Target::Folder(cwd),
+                name,
+                group: Some(format!("↺ {shown}")),
+            });
+        }
+        self.jump = Some(jump::Jump::new(items));
     }
 
     /// Lists the single-project tabs (deduplicated by folder) for the multi-project picker.
@@ -1416,6 +1537,7 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
         settings: None,
         mcp: None,
         multi: None,
+        jump: None,
         empty_view: None,
         prompts: None,
         month_label: month.label,
@@ -1424,6 +1546,7 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
         tx,
         tick: 0,
     };
+    app.refresh_branches();
     struct MouseGuard;
     impl Drop for MouseGuard {
         fn drop(&mut self) {
@@ -1482,6 +1605,9 @@ async fn event_loop(
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             app.tick += 1;
+            if app.tick.is_multiple_of(10) {
+                dirty |= app.refresh_branches();
+            }
             // Idle blink: redraw when the eyes close and when they reopen.
             dirty |= app.animating()
                 || app.tour.is_some()
@@ -1500,6 +1626,18 @@ async fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_tab_branch_label_and_detail() {
+        let mut t = tab("a + b");
+        t.branches = vec![("a".into(), "master".into()), ("b".into(), "master".into())];
+        assert_eq!(t.branch_label().as_deref(), Some("master"));
+        t.branches[1].1 = "dev".into();
+        assert!(t.branch_label().is_some_and(|l| l.starts_with("2 ")));
+        assert_eq!(t.branch_detail().as_deref(), Some("a:master  b:dev"));
+        t.branches.clear();
+        assert_eq!(t.branch_label(), None);
+    }
 
     pub(super) fn tab(name: &str) -> Tab {
         let (prompts, _) = unbounded_channel();
@@ -1529,6 +1667,7 @@ mod tests {
             settings: None,
             mcp: None,
             multi: None,
+            jump: None,
             empty_view: None,
             prompts: None,
             month_label: crate::history::current_month().label,
