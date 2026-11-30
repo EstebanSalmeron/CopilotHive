@@ -40,15 +40,16 @@ pub fn parse(text: &str) -> Result<Vec<Project>> {
 }
 
 /// Adds the current directory as a project unless a configured one already points to it.
-pub fn add_cwd(projects: &mut Vec<Project>) -> Result<()> {
+/// Returns the index of that project.
+pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .context("cannot resolve current directory")?;
-    if projects
+    if let Some(i) = projects
         .iter()
-        .any(|p| std::fs::canonicalize(&p.path).is_ok_and(|x| x == cwd))
+        .position(|p| std::fs::canonicalize(&p.path).is_ok_and(|x| x == cwd))
     {
-        return Ok(());
+        return Ok(i);
     }
     let name = cwd
         .file_name()
@@ -61,7 +62,7 @@ pub fn add_cwd(projects: &mut Vec<Project>) -> Result<()> {
         model: None,
         agent_models: BTreeMap::new(),
     });
-    Ok(())
+    Ok(projects.len() - 1)
 }
 
 pub fn load(path: &std::path::Path) -> Result<Vec<Project>> {
@@ -95,8 +96,8 @@ mod tests {
     #[test]
     fn add_cwd_appends_once() {
         let mut p = vec![];
-        add_cwd(&mut p).unwrap();
-        add_cwd(&mut p).unwrap();
+        assert_eq!(add_cwd(&mut p).unwrap(), 0);
+        assert_eq!(add_cwd(&mut p).unwrap(), 0);
         assert_eq!(p.len(), 1);
     }
 

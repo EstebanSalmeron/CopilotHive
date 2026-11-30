@@ -41,10 +41,12 @@ async fn main() -> Result<()> {
                 Err(_) if here => vec![],
                 Err(e) => return Err(e),
             };
-            if here {
-                config::add_cwd(&mut projects)?;
-            }
-            tui::run(projects).await
+            let focus = if here {
+                config::add_cwd(&mut projects)?
+            } else {
+                0
+            };
+            tui::run(projects, focus).await
         }
         Some("spike") => spike(args).await,
         _ => bail!(USAGE),

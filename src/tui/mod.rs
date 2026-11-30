@@ -1559,7 +1559,7 @@ fn assign_model(t: &mut Tab, agent: &str, model: &str, path: Option<PathBuf>) {
     t.push(Item::Note(note));
 }
 
-pub async fn run(projects: Vec<Project>) -> Result<()> {
+pub async fn run(projects: Vec<Project>, focus: usize) -> Result<()> {
     if projects.is_empty() {
         bail!("no projects configured (add [[projects]] entries to the config file)");
     }
@@ -1625,9 +1625,9 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
     let mut app = App {
         saved_n: multi::load().len(),
         next_id: tabs.len(),
-        recent: tabs.first().map(|t| vec![t.id]).unwrap_or_default(),
+        recent: tabs.get(focus).map(|t| vec![t.id]).unwrap_or_default(),
         tabs,
-        current: 0,
+        current: focus,
         dash: Dash::Side,
         focus: Pane::Transcript,
         dash_scroll: SideScroll::default(),
