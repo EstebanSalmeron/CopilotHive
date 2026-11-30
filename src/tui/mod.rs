@@ -151,6 +151,10 @@ struct Tab {
     editor: input::Editor,
     typing: bool,
     scroll: Scroll,
+    /// Transcript text selection: inner rect, rendered rows and (anchor, cursor) in (col, row).
+    view: Rect,
+    view_text: Vec<Vec<String>>,
+    sel: Option<((u16, u16), (u16, u16))>,
     sub_scroll: SideScroll,
     mcp_scroll: SideScroll,
     prompts: UnboundedSender<(String, Vec<String>)>,
@@ -235,6 +239,9 @@ impl Tab {
             editor: input::Editor::default(),
             typing: false,
             scroll: Scroll::default(),
+            view: Rect::default(),
+            view_text: Vec::new(),
+            sel: None,
             sub_scroll: SideScroll::default(),
             mcp_scroll: SideScroll::default(),
             prompts,
@@ -688,10 +695,18 @@ impl App {
         }
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                let t = &mut self.tabs[self.current];
+                let had = t.sel.take().is_some_and(|(a, b)| a != b);
+                if t.view.contains(Position::new(m.column, m.row)) {
+                    t.sel = Some(((m.column, m.row), (m.column, m.row)));
+                    let changed = self.focus != Pane::Transcript;
+                    self.focus = Pane::Transcript;
+                    return changed || had;
+                }
                 let Some(p) = self.pane_at(m.column, m.row) else {
-                    return false;
+                    return had;
                 };
-                let changed = self.focus != p;
+                let changed = self.focus != p || had;
                 self.focus = p;
                 if p != Pane::Transcript && self.tabs[self.current].typing {
                     self.tabs[self.current].typing = false;
@@ -699,12 +714,36 @@ impl App {
                 }
                 changed
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let t = &mut self.tabs[self.current];
+                let v = t.view;
+                let Some((_, cur)) = t.sel.as_mut() else {
+                    return false;
+                };
+                let col = m.column.clamp(v.x, (v.x + v.width).saturating_sub(1));
+                let row = m.row.clamp(v.y, (v.y + v.height).saturating_sub(1));
+                *cur = (col, row);
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let t = &mut self.tabs[self.current];
+                match t.sel {
+                    Some((a, b)) if a != b => {
+                        let text = widgets::selected_text(t);
+                        let _ = clipboard::write_text(&text);
+                    }
+                    _ => t.sel = None,
+                }
+                true
+            }
             MouseEventKind::ScrollUp => {
+                self.tabs[self.current].sel = None;
                 let target = self.pane_at(m.column, m.row).unwrap_or(self.focus);
                 self.scroll_pane(target, -3);
                 true
             }
             MouseEventKind::ScrollDown => {
+                self.tabs[self.current].sel = None;
                 let target = self.pane_at(m.column, m.row).unwrap_or(self.focus);
                 self.scroll_pane(target, 3);
                 true
