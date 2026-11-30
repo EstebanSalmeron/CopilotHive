@@ -475,6 +475,8 @@ pub struct App {
     tabs: Vec<Tab>,
     next_id: usize,
     current: usize,
+    /// Ids of the tabs, most recently shown first (for the `r` list).
+    recent: Vec<usize>,
     dash: Dash,
     focus: Pane,
     dash_scroll: SideScroll,
@@ -778,6 +780,39 @@ impl App {
 
     /// Returns true to quit.
     fn on_key(&mut self, k: KeyEvent) -> bool {
+        let quit = self.on_key_inner(k);
+        self.track_current();
+        quit
+    }
+
+    /// Moves the shown tab to the front of the recency list, whatever changed `current`.
+    fn track_current(&mut self) {
+        let id = self.tabs[self.current].id;
+        if self.recent.first() != Some(&id) {
+            self.recent.retain(|&i| i != id);
+            self.recent.insert(0, id);
+        }
+    }
+
+    /// Lists the other open tabs, most recently shown first.
+    fn open_recent(&mut self) {
+        let items: Vec<jump::Item> = self
+            .recent
+            .iter()
+            .filter_map(|id| self.tabs.iter().position(|t| t.id == *id))
+            .filter(|&i| i != self.current)
+            .map(|i| jump::Item {
+                target: jump::Target::Tab(i),
+                name: self.tabs[i].name.clone(),
+                group: self.tabs[i].group.clone(),
+            })
+            .collect();
+        if !items.is_empty() {
+            self.jump = Some(jump::Jump::recent(items));
+        }
+    }
+
+    fn on_key_inner(&mut self, k: KeyEvent) -> bool {
         let (code, mods) = (k.code, k.modifiers);
         let n = self.tabs.len();
         if self.help {
@@ -1065,6 +1100,7 @@ impl App {
             KeyCode::Char('g') => self.open_multi_picker(false),
             KeyCode::Char('G') => self.open_multi_picker(true),
             KeyCode::Char('/') => self.open_jump(),
+            KeyCode::Char('r') => self.open_recent(),
             KeyCode::Char('M') => self.mcp = Some(mcp::Menu::new(&t.name, &t.cwd)),
             KeyCode::Char('p') => {
                 let draft = t.editor.text.clone();
@@ -1522,6 +1558,7 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
     let mut app = App {
         saved_n: multi::load().len(),
         next_id: tabs.len(),
+        recent: tabs.first().map(|t| vec![t.id]).unwrap_or_default(),
         tabs,
         current: 0,
         dash: Dash::Side,
@@ -1597,6 +1634,7 @@ async fn event_loop(
                     if app.on_mouse(m) {
                         dirty = true;
                     }
+                    app.track_current();
                 }
                 Term::Resize(..) => dirty = true,
                 _ => {}
@@ -1652,6 +1690,7 @@ mod tests {
         App {
             saved_n: 0,
             next_id: tabs.len(),
+            recent: tabs.first().map(|t| vec![t.id]).unwrap_or_default(),
             tabs,
             current: 0,
             dash: Dash::Side,
@@ -1708,6 +1747,10 @@ mod tests {
             t
         };
         let mut a = app(vec![g("a", "X"), g("b", "Y"), g("c", "X"), g("d", "Y")]);
+        a.on_key(key(KeyCode::Tab));
+        a.on_key(key(KeyCode::Char('r')));
+        a.on_key(key(KeyCode::Enter));
+        assert_eq!(a.current, 0); // most recent other tab
         a.on_key(key(KeyCode::Tab));
         assert_eq!(a.current, 2); // skips "b": different group
         a.on_key(key(KeyCode::Tab));

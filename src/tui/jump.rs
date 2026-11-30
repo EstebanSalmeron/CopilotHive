@@ -33,6 +33,7 @@ pub(super) struct Jump {
     query: String,
     vis: Vec<usize>,
     sel: usize,
+    recent: bool,
 }
 
 impl Jump {
@@ -42,8 +43,16 @@ impl Jump {
             query: String::new(),
             vis: vec![],
             sel: 0,
+            recent: false,
         };
         j.refilter();
+        j
+    }
+
+    /// Items must already be ordered most recent first; an empty query keeps that order.
+    pub(super) fn recent(items: Vec<Item>) -> Self {
+        let mut j = Self::new(items);
+        j.recent = true;
         j
     }
 
@@ -142,7 +151,14 @@ impl Jump {
         f.render_widget(
             Paragraph::new(lines).block(
                 block(
-                    Line::styled(tr(" Ir a proyecto ", " Jump to project "), bold(c_accent())),
+                    Line::styled(
+                        if self.recent {
+                            tr(" Proyectos recientes ", " Recent projects ")
+                        } else {
+                            tr(" Ir a proyecto ", " Jump to project ")
+                        },
+                        bold(c_accent()),
+                    ),
                     c_accent(),
                 )
                 .padding(Padding::horizontal(1)),
