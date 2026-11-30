@@ -80,12 +80,40 @@ fn read_dir_defs(dir: &Path, out: &mut Vec<AgentDef>) {
     }
 }
 
-/// Custom agents of the project and the user, then the built-ins not shadowed by them.
+/// Candidate plugin roots under `~/.copilot/installed-plugins`: `<dir>` (direct installs)
+/// and `<marketplace>/<plugin>`.
+pub fn plugin_roots(home: &Path) -> Vec<PathBuf> {
+    let subdirs = |p: &Path| -> Vec<PathBuf> {
+        let Ok(rd) = std::fs::read_dir(p) else {
+            return vec![];
+        };
+        let mut v: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        v.sort();
+        v
+    };
+    let mut out = vec![];
+    for l1 in subdirs(&home.join(".copilot/installed-plugins")) {
+        out.extend(subdirs(&l1));
+        out.push(l1);
+    }
+    out
+}
+
+/// Custom agents of the project, the user and installed plugins, then the built-ins not shadowed by them.
 pub fn discover(project: &Path, home: Option<&Path>) -> Vec<AgentDef> {
     let mut out = vec![];
     read_dir_defs(&project.join(".github/agents"), &mut out);
     if let Some(h) = home {
         read_dir_defs(&h.join(".copilot/agents"), &mut out);
+        for r in plugin_roots(h) {
+            for d in ["agents", "com.github.copilot/agents", ".github/agents"] {
+                read_dir_defs(&r.join(d), &mut out);
+            }
+        }
     }
     for b in BUILTIN {
         if !out.iter().any(|d| d.name == b) {
