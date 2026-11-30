@@ -60,7 +60,7 @@ async fn run_project(
                 .request(
                     "session/load",
                     json!({"sessionId":sid,"cwd":cwd,"mcpServers":[]}),
-                    short,
+                    long,
                     &mut replay,
                     &mut on_perm,
                 )
@@ -72,7 +72,7 @@ async fn run_project(
                 .request(
                     "session/new",
                     json!({"cwd":cwd,"mcpServers":[]}),
-                    short,
+                    long,
                     &mut dump,
                     &mut on_perm,
                 )
