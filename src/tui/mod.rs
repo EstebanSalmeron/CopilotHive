@@ -35,6 +35,7 @@ use ratatui::crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::SetTitle;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use session::spawn_tab;
@@ -1672,6 +1673,7 @@ pub async fn run(projects: Vec<Project>, focus: usize) -> Result<()> {
         Err(e) => Err(e.into()),
     };
     ratatui::restore();
+    let _ = execute!(std::io::stdout(), SetTitle("hive"));
     r
 }
 
@@ -1684,7 +1686,14 @@ async fn event_loop(
     rx: &mut UnboundedReceiver<(usize, Msg)>,
 ) -> Result<()> {
     let (mut dirty, mut last_tick) = (true, Instant::now());
+    let mut title = String::new();
     loop {
+        if let Some(t) = app.tabs.get(app.current)
+            && t.name != title
+        {
+            title.clone_from(&t.name);
+            execute!(std::io::stdout(), SetTitle(&title))?;
+        }
         while let Ok((i, m)) = rx.try_recv() {
             app.on_msg(i, m);
             dirty = true;
