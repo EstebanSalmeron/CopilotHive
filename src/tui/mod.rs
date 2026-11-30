@@ -833,6 +833,19 @@ impl App {
         }
     }
 
+    /// Switches to the previously shown tab; pressing again returns (alt-tab style).
+    fn toggle_last_tab(&mut self) {
+        let prev = self
+            .recent
+            .iter()
+            .skip(1)
+            .find_map(|id| self.tabs.iter().position(|t| t.id == *id));
+        if let Some(i) = prev {
+            self.current = i;
+            self.empty_view = None;
+        }
+    }
+
     /// Lists the other open tabs, most recently shown first.
     fn open_recent(&mut self) {
         let items: Vec<jump::Item> = self
@@ -1140,6 +1153,7 @@ impl App {
             KeyCode::Char('G') => self.open_multi_picker(true),
             KeyCode::Char('/') => self.open_jump(),
             KeyCode::Char('r') => self.open_recent(),
+            KeyCode::Char('`' | '§') => self.toggle_last_tab(),
             KeyCode::Char('M') => self.mcp = Some(mcp::Menu::new(&t.name, &t.cwd)),
             KeyCode::Char('p') => {
                 let draft = t.editor.text.clone();
@@ -1790,6 +1804,20 @@ mod tests {
         s.down(1000);
         s.sync(53, 10);
         assert_eq!((s.off, s.unseen), (0, false));
+    }
+
+    #[test]
+    fn backtick_toggles_between_last_two_tabs() {
+        let mut a = app(vec![tab("a"), tab("b"), tab("c")]);
+        a.on_key(key(KeyCode::Tab));
+        a.on_key(key(KeyCode::Tab));
+        assert_eq!(a.current, 2);
+        a.on_key(key(KeyCode::Char('`')));
+        assert_eq!(a.current, 1);
+        a.on_key(key(KeyCode::Char('`')));
+        assert_eq!(a.current, 2); // toggles, doesn't walk further back
+        a.on_key(key(KeyCode::Char('§')));
+        assert_eq!(a.current, 1);
     }
 
     #[test]
