@@ -9,6 +9,8 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 ## Key features
 
 - **Multi-project tabs:** open multiple repositories at once (from config or with the folder picker `o`), each with its own ACP session, independent prompt draft, and status indicator.
+- **Fuzzy project jump (`/`):** type to filter open tabs by name or group and jump to one. Folders with no tab but with past Copilot sessions are listed too (marked `↺`); `Enter` opens the folder and its session history so you can resume a conversation.
+- **Git branch per tab:** each tab shows `⎇ <branch>` (the info bar shows it for the active tab). Multi-project tabs show the shared branch, or `N branches` with `folder:branch` details in the info bar when they differ.
 - **Project groups:** tag projects with an optional `group` in the config; the header lists every group (project count, `●` working, red `!` pending permission) and shows only the current group's tabs. Switch group with `{` / `}`; `Tab` and `Alt+1..9` move within the group.
 - **Multi-project sessions (`g`):** pick any set of open projects (they appear under the `Custom Grouping` group, always the first one in the group row, even when empty; `G` opens the saved list directly; selecting the group with `{`/`}` while it has no open sessions shows the saved ones) (or a whole group with `g` inside the picker) and start one session that can access all of them. Started sessions are remembered in `~/.config/copilot-hive/sessions.toml` and can be reopened after a restart (`Tab` inside the picker).
 - **Real-time dashboard:** sidebar panel (`d`) and full view (`s`) showing running agents, grouped completed history, spend bars, assigned vs. actual models, and tool call activity.
@@ -80,6 +82,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `]` / `[` | Cycle pane focus (or mouse click / scroll wheel) |
 | `y` / `n` / `a` | Approve / deny / always approve permission (`!` jumps to next pending) |
 | `m` / `e` | Change model / reasoning effort |
+| `/` | Fuzzy-jump to an open project, or reopen a folder with past sessions (`↺`) and resume one |
 | `H` / `o` | Session history / open folder in new tab |
 | `M` / `S` / `A` | MCP servers / settings (theme & language) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
