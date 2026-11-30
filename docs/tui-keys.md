@@ -51,7 +51,7 @@
 
 ## Allow all, modelos y dashboard
 
-- **Rama git**: cada pestaña muestra `⎇ <rama>` (o el hash corto si HEAD está desacoplado) junto al nombre, y la pestaña activa también al inicio de la barra de info. Se lee de `.git/HEAD` (también en worktrees) y se refresca cada ~1 s; sin repositorio no se muestra nada.
+- **Rama git**: cada pestaña muestra `⎇ <rama>` (o el hash corto si HEAD está desacoplado) junto al nombre, y la pestaña activa también al inicio de la barra de info. Se lee de `.git/HEAD` (también en worktrees) y se refresca cada ~1 s; sin repositorio no se muestra nada. En sesiones multiproyecto se comprueban todas las carpetas: la pestaña muestra la rama si coincide en todas, o `N ramas` si difieren, y la barra de info detalla `carpeta:rama` por cada una.
 
 - **Allow all**: envía `session/set_config_option allow_all on|off` a Copilot y, como respaldo, la TUI aprueba sola cada permiso (queda una nota `⚡ auto-aprobado` en la transcripción). Indicador `⚡ ALLOW ALL` parpadeante en la barra y `⚡` en la pestaña. Es por sesión.
 - **Modelo / effort**: las listas salen de las `configOptions` de ACP; la UI se actualiza con `config_option_update`. `reasoning_effort` solo existe para modelos que lo soportan.

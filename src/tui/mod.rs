@@ -136,8 +136,8 @@ struct Tab {
     task: Option<tokio::task::AbortHandle>,
     name: String,
     cwd: String,
-    /// Git branch of `cwd`, refreshed about once a second.
-    branch: Option<String>,
+    /// `(folder, branch)` for `cwd` and each extra dir inside a git repo, refreshed about once a second.
+    branches: Vec<(String, String)>,
     sid: Option<String>,
     items: Vec<Item>,
     rev: u64,
@@ -183,6 +183,33 @@ impl Drop for Tab {
 }
 
 impl Tab {
+    /// Compact branch label for the tab bar: the branch if every folder shares it, else a count.
+    fn branch_label(&self) -> Option<String> {
+        let (_, first) = self.branches.first()?;
+        if self.branches.iter().all(|(_, b)| b == first) {
+            Some(first.clone())
+        } else {
+            let mut distinct: Vec<&String> = self.branches.iter().map(|(_, b)| b).collect();
+            distinct.sort();
+            distinct.dedup();
+            Some(tr_fmt!("{} ramas", "{} branches", distinct.len()))
+        }
+    }
+
+    /// Full branch text for the info bar: one branch, or `folder:branch` per folder in multi sessions.
+    fn branch_detail(&self) -> Option<String> {
+        match self.branches.as_slice() {
+            [] => None,
+            [(_, b)] => Some(b.clone()),
+            all => Some(
+                all.iter()
+                    .map(|(d, b)| format!("{d}:{b}"))
+                    .collect::<Vec<_>>()
+                    .join("  "),
+            ),
+        }
+    }
+
     fn new(
         name: String,
         prompts: UnboundedSender<(String, Vec<String>)>,
@@ -195,7 +222,7 @@ impl Tab {
             task: None,
             name,
             cwd: String::new(),
-            branch: None,
+            branches: vec![],
             sid: None,
             items: vec![],
             rev: 0,
@@ -1174,9 +1201,15 @@ impl App {
     fn refresh_branches(&mut self) -> bool {
         let mut changed = false;
         for t in &mut self.tabs {
-            let b = gitbranch::current(&t.cwd);
-            if b != t.branch {
-                t.branch = b;
+            let b: Vec<(String, String)> = std::iter::once(&t.cwd)
+                .chain(&t.extra_dirs)
+                .filter_map(|d| {
+                    let name = std::path::Path::new(d).file_name()?.to_string_lossy();
+                    Some((name.into_owned(), gitbranch::current(d)?))
+                })
+                .collect();
+            if b != t.branches {
+                t.branches = b;
                 changed = true;
             }
         }
@@ -1552,6 +1585,18 @@ async fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_tab_branch_label_and_detail() {
+        let mut t = tab("a + b");
+        t.branches = vec![("a".into(), "master".into()), ("b".into(), "master".into())];
+        assert_eq!(t.branch_label().as_deref(), Some("master"));
+        t.branches[1].1 = "dev".into();
+        assert_eq!(t.branch_label().as_deref(), Some("2 branches"));
+        assert_eq!(t.branch_detail().as_deref(), Some("a:master  b:dev"));
+        t.branches.clear();
+        assert_eq!(t.branch_label(), None);
+    }
 
     pub(super) fn tab(name: &str) -> Tab {
         let (prompts, _) = unbounded_channel();
