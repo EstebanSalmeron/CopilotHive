@@ -1153,7 +1153,7 @@ impl App {
             KeyCode::Char('G') => self.open_multi_picker(true),
             KeyCode::Char('/') => self.open_jump(),
             KeyCode::Char('r') => self.open_recent(),
-            KeyCode::Char('`') => self.toggle_last_tab(),
+            KeyCode::Char('`' | '§') => self.toggle_last_tab(),
             KeyCode::Char('M') => self.mcp = Some(mcp::Menu::new(&t.name, &t.cwd)),
             KeyCode::Char('p') => {
                 let draft = t.editor.text.clone();
@@ -1816,6 +1816,8 @@ mod tests {
         assert_eq!(a.current, 1);
         a.on_key(key(KeyCode::Char('`')));
         assert_eq!(a.current, 2); // toggles, doesn't walk further back
+        a.on_key(key(KeyCode::Char('§')));
+        assert_eq!(a.current, 1);
     }
 
     #[test]
