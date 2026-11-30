@@ -1132,6 +1132,63 @@ fn draw_transcript(t: &mut Tab, f: &mut Frame, area: Rect, tick: u64, focused: b
         );
     }
     f.render_widget(Paragraph::new(lines[start..end].to_vec()).block(blk), area);
+    t.view = inner;
+    let buf = f.buffer_mut();
+    t.view_text = (inner.y..inner.y + inner.height)
+        .map(|y| {
+            (inner.x..inner.x + inner.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect();
+    if let Some((a, b)) = t.sel {
+        let (s, e) = sel_order(a, b);
+        for y in s.1..=e.1 {
+            let x0 = if y == s.1 { s.0 } else { inner.x };
+            let x1 = if y == e.1 {
+                e.0
+            } else {
+                inner.x + inner.width - 1
+            };
+            for x in x0..=x1 {
+                if let Some(c) = buf.cell_mut((x, y)) {
+                    c.set_style(Style::new().add_modifier(ratatui::style::Modifier::REVERSED));
+                }
+            }
+        }
+    }
+}
+
+/// Orders selection endpoints as (start, end) in reading order; points are (col, row).
+fn sel_order(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
+    if (a.1, a.0) <= (b.1, b.0) {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// Text of the current transcript selection, one line per row, trailing spaces trimmed.
+pub(super) fn selected_text(t: &Tab) -> String {
+    let Some((a, b)) = t.sel else {
+        return String::new();
+    };
+    let (s, e) = sel_order(a, b);
+    let v = t.view;
+    let mut out = Vec::new();
+    for y in s.1..=e.1 {
+        let Some(row) = t.view_text.get(y.saturating_sub(v.y) as usize) else {
+            break;
+        };
+        let x0 = if y == s.1 { s.0 } else { v.x };
+        let x1 = if y == e.1 { e.0 } else { v.x + v.width - 1 };
+        let line: String = (x0..=x1)
+            .filter_map(|x| row.get(x.saturating_sub(v.x) as usize))
+            .map(String::as_str)
+            .collect();
+        out.push(line.trim_end().to_string());
+    }
+    out.join("\n")
 }
 
 fn align_row(

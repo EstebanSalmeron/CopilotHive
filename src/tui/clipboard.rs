@@ -29,6 +29,22 @@ pub(super) fn read_text() -> Result<String> {
     Ok(text)
 }
 
+/// Copies plain text to the system clipboard (macOS: `pbcopy`).
+pub(super) fn write_text(text: &str) -> Result<()> {
+    use std::io::Write;
+    if !cfg!(target_os = "macos") {
+        bail!("clipboard text is only supported on macOS");
+    }
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes())?;
+    }
+    child.wait()?;
+    Ok(())
+}
+
 /// Strips ANSI escapes and control chars, trailing spaces and runs of blank lines.
 fn normalize(s: &str) -> String {
     let mut clean = String::with_capacity(s.len());
