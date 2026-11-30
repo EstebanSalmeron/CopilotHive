@@ -25,10 +25,20 @@ fn state_path() -> Option<PathBuf> {
 
 /// Servers declared in the user config and in the project's `.mcp.json` / `.github/mcp.json`.
 pub(super) fn discover(cwd: &Path, home: Option<&Path>) -> Vec<Server> {
+    let plugin_files = home.into_iter().flat_map(|h| {
+        crate::agents::plugin_roots(h).into_iter().flat_map(|r| {
+            [
+                r.join("mcp.json"),
+                r.join(".mcp.json"),
+                r.join("mcp-config.json"),
+            ]
+        })
+    });
     let files = home
         .map(|h| h.join(".copilot/mcp-config.json"))
         .into_iter()
-        .chain([cwd.join(".mcp.json"), cwd.join(".github/mcp.json")]);
+        .chain([cwd.join(".mcp.json"), cwd.join(".github/mcp.json")])
+        .chain(plugin_files);
     let mut out: Vec<Server> = vec![];
     for f in files {
         let Ok(v) = std::fs::read_to_string(f)
