@@ -1531,7 +1531,7 @@ async fn event_loop(
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             app.tick += 1;
-            if app.tick % 10 == 0 {
+            if app.tick.is_multiple_of(10) {
                 dirty |= app.refresh_branches();
             }
             // Idle blink: redraw when the eyes close and when they reopen.
