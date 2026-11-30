@@ -4,6 +4,7 @@ mod config;
 mod events;
 mod history;
 mod tui;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;

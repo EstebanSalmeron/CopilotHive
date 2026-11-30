@@ -2,6 +2,9 @@
 name = "copilot-hive"
 version = "0.1.0"
 edition = "2024"
+description = "Multi-project TUI and agent dashboard for GitHub Copilot CLI"
+homepage = "https://github.com/EstebanSalmeron/CopilotHive"
+repository = "https://github.com/EstebanSalmeron/CopilotHive"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -11,3 +14,13 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", features = ["rt", "macros", "process", "io-util", "time", "sync"] }
 toml = "1.2.2"
 unicode-width = "0.2.3"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

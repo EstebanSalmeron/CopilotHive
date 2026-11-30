@@ -1555,6 +1555,20 @@ pub async fn run(projects: Vec<Project>) -> Result<()> {
             let _ = tx.send((0, Msg::MonthUsage(map)));
         });
     }
+    {
+        let tx = tx.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(tag) = crate::update::newer_release() {
+                let _ = tx.send((
+                    0,
+                    Msg::Warn(format!(
+                        "{} {tag}: https://github.com/EstebanSalmeron/CopilotHive/releases/latest",
+                        settings::tr("nueva versión disponible", "new version available")
+                    )),
+                ));
+            }
+        });
+    }
     let mut app = App {
         saved_n: multi::load().len(),
         next_id: tabs.len(),
