@@ -23,6 +23,9 @@ pub struct Project {
 
 #[derive(Deserialize)]
 struct Config {
+    /// Start only the focused tab's session; the others start when first shown (default false).
+    #[serde(default)]
+    lazy_start: bool,
     projects: Vec<Project>,
 }
 
@@ -31,12 +34,12 @@ pub fn default_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".config/copilot-hive/projects.toml"))
 }
 
-pub fn parse(text: &str) -> Result<Vec<Project>> {
+pub fn parse(text: &str) -> Result<(Vec<Project>, bool)> {
     let c: Config = toml::from_str(text).context("invalid projects config")?;
     if c.projects.is_empty() {
         bail!("config has no projects");
     }
-    Ok(c.projects)
+    Ok((c.projects, c.lazy_start))
 }
 
 /// Adds the current directory as a project unless a configured one already points to it.
@@ -65,7 +68,7 @@ pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
     Ok(projects.len() - 1)
 }
 
-pub fn load(path: &std::path::Path) -> Result<Vec<Project>> {
+pub fn load(path: &std::path::Path) -> Result<(Vec<Project>, bool)> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read config {}", path.display()))?;
     parse(&text)
@@ -77,7 +80,7 @@ mod tests {
 
     #[test]
     fn parses_projects_and_rejects_empty() {
-        let p = parse("[[projects]]\nname = \"a\"\npath = \"/x\"\n").unwrap();
+        let (p, _) = parse("[[projects]]\nname = \"a\"\npath = \"/x\"\n").unwrap();
         assert_eq!((p[0].name.as_str(), p[0].path.to_str()), ("a", Some("/x")));
         assert!(parse("projects = []").is_err());
         assert!(parse("[[projects]]\nname = \"a\"").is_err());
@@ -85,12 +88,22 @@ mod tests {
 
     #[test]
     fn parses_optional_safety_and_model_fields() {
-        let p = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\nallow_all=true\nmodel=\"m\"\n[projects.agent_models]\nexplore=\"h\"\n").unwrap();
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\nallow_all=true\nmodel=\"m\"\n[projects.agent_models]\nexplore=\"h\"\n").unwrap();
         assert!(p[0].allow_all);
         assert_eq!(p[0].model.as_deref(), Some("m"));
         assert_eq!(p[0].agent_models["explore"], "h");
-        let p = parse("[[projects]]\nname=\"a\"\npath=\"/x\"").unwrap();
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"").unwrap();
         assert!(!p[0].allow_all && p[0].model.is_none() && p[0].agent_models.is_empty());
+    }
+
+    #[test]
+    fn lazy_start_defaults_to_false() {
+        assert!(!parse("[[projects]]\nname=\"a\"\npath=\"/x\"").unwrap().1);
+        assert!(
+            parse("lazy_start = true\n[[projects]]\nname=\"a\"\npath=\"/x\"")
+                .unwrap()
+                .1
+        );
     }
 
     #[test]
@@ -103,7 +116,7 @@ mod tests {
 
     #[test]
     fn parses_optional_group() {
-        let p = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ngroup=\"Core\"\n[[projects]]\nname=\"b\"\npath=\"/y\"").unwrap();
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ngroup=\"Core\"\n[[projects]]\nname=\"b\"\npath=\"/y\"").unwrap();
         assert_eq!(p[0].group.as_deref(), Some("Core"));
         assert!(p[1].group.is_none());
     }

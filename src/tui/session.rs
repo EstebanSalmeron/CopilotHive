@@ -1,5 +1,5 @@
 //! Async session lifecycle: ACP client task, `events.jsonl` polling, and tab spawning.
-use super::{Msg, Tab, Tx};
+use super::{Life, Msg, Tab, Tx};
 use crate::acp::{self, Ctl, Perm, Update};
 use crate::agents;
 use crate::events;
@@ -163,6 +163,14 @@ async fn watch(idx: usize, sid: String, tx: Tx) {
     }
 }
 
+/// Everything a deferred (lazy) tab needs to start its ACP session later.
+pub(super) struct Pending {
+    resume: Option<String>,
+    disabled_mcp: Vec<String>,
+    prompts: UnboundedReceiver<(String, Vec<String>)>,
+    ctl: UnboundedReceiver<Ctl>,
+}
+
 /// Creates a tab and starts its ACP session (`session/new`, or `session/load` when resuming).
 pub(super) fn spawn_tab(
     i: usize,
@@ -171,6 +179,51 @@ pub(super) fn spawn_tab(
     extra_dirs: Vec<String>,
     resume: Option<String>,
     tx: &Tx,
+) -> Tab {
+    let mut tab = new_tab(i, name, cwd, extra_dirs, resume);
+    start_tab(&mut tab, tx);
+    tab
+}
+
+/// Starts the session of a tab created by `new_tab`; no-op if already started.
+pub(super) fn start_tab(tab: &mut Tab, tx: &Tx) {
+    let Some(Pending {
+        resume,
+        disabled_mcp,
+        prompts,
+        ctl,
+    }) = tab.pending.take()
+    else {
+        return;
+    };
+    tab.life = Life::Starting;
+    let (i, cwd, extra_dirs, tx2) = (tab.id, tab.cwd.clone(), tab.extra_dirs.clone(), tx.clone());
+    let task = tokio::spawn(async move {
+        if let Err(e) = run_project(
+            i,
+            cwd,
+            extra_dirs,
+            resume,
+            disabled_mcp,
+            prompts,
+            ctl,
+            tx2.clone(),
+        )
+        .await
+        {
+            let _ = tx2.send((i, Msg::Failed(format!("{e:#}"))));
+        }
+    });
+    tab.task = Some(task.abort_handle());
+}
+
+/// Creates a tab without starting its session; call `start_tab` to launch it.
+pub(super) fn new_tab(
+    i: usize,
+    name: String,
+    cwd: String,
+    extra_dirs: Vec<String>,
+    resume: Option<String>,
 ) -> Tab {
     let (ptx, prx) = unbounded_channel();
     let (ctl, crx) = unbounded_channel();
@@ -182,8 +235,7 @@ pub(super) fn spawn_tab(
         .unwrap_or_default();
     let mut tab = Tab::new(name, ptx, ctl, defs, loaded);
     tab.cwd = cwd.clone();
-    tab.extra_dirs = extra_dirs.clone();
-    let tx2 = tx.clone();
+    tab.extra_dirs = extra_dirs;
     let disabled_mcp = super::mcp::disabled(&tab.cwd);
     tab.mcp = super::mcp::discover(Path::new(&tab.cwd), home.as_deref())
         .into_iter()
@@ -192,23 +244,13 @@ pub(super) fn spawn_tab(
             (s, on)
         })
         .collect();
-    let task = tokio::spawn(async move {
-        if let Err(e) = run_project(
-            i,
-            cwd,
-            extra_dirs,
-            resume,
-            disabled_mcp,
-            prx,
-            crx,
-            tx2.clone(),
-        )
-        .await
-        {
-            let _ = tx2.send((i, Msg::Failed(format!("{e:#}"))));
-        }
-    });
     tab.id = i;
-    tab.task = Some(task.abort_handle());
+    tab.life = Life::Idle;
+    tab.pending = Some(Pending {
+        resume,
+        disabled_mcp,
+        prompts: prx,
+        ctl: crx,
+    });
     tab
 }

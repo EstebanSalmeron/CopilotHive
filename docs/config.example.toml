@@ -1,5 +1,9 @@
 # copilot-hive tui --config docs/config.example.toml
 
+# Arranque perezoso (por defecto false): solo se inicia la sesión de la pestaña enfocada
+# (la primera, o el cwd con --here); las demás arrancan al mostrarse por primera vez.
+lazy_start = false
+
 [[projects]]
 name = "backend"
 path = "/ruta/absoluta/al/proyecto"

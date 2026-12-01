@@ -40,7 +40,7 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
-use session::spawn_tab;
+use session::{new_tab, spawn_tab, start_tab};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -84,6 +84,8 @@ enum Item {
 }
 
 enum Life {
+    /// Lazy start: the session has not been launched yet.
+    Idle,
     Starting,
     Ready,
     Failed(String),
@@ -181,6 +183,8 @@ struct Tab {
     group: Option<String>,
     /// Extra directories the session may access (`copilot --add-dir`); empty for single projects.
     extra_dirs: Vec<String>,
+    /// Set while a lazy tab has not started its session yet.
+    pending: Option<session::Pending>,
 }
 
 impl Drop for Tab {
@@ -261,6 +265,7 @@ impl Tab {
             mcp: vec![],
             group: None,
             extra_dirs: vec![],
+            pending: None,
         }
     }
 
@@ -1626,7 +1631,7 @@ fn assign_model(t: &mut Tab, agent: &str, model: &str, path: Option<PathBuf>) {
     t.push(Item::Note(note));
 }
 
-pub async fn run(projects: Vec<Project>, focus: usize) -> Result<()> {
+pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()> {
     if projects.is_empty() {
         bail!("no projects configured (add [[projects]] entries to the config file)");
     }
@@ -1638,7 +1643,10 @@ pub async fn run(projects: Vec<Project>, focus: usize) -> Result<()> {
             .with_context(|| format!("bad project path {}", p.path.display()))?
             .to_string_lossy()
             .into_owned();
-        let mut tab = spawn_tab(i, p.name.clone(), cwd, vec![], None, &tx);
+        let mut tab = new_tab(i, p.name.clone(), cwd, vec![], None);
+        if !lazy {
+            start_tab(&mut tab, &tx);
+        }
         tab.group = p.group.clone();
         let settings = agents::settings_path();
         for (agent, model) in &p.agent_models {
@@ -1762,6 +1770,12 @@ async fn event_loop(
     let (mut dirty, mut last_tick) = (true, Instant::now());
     let mut title = String::new();
     loop {
+        if let Some(t) = app.tabs.get_mut(app.current)
+            && t.pending.is_some()
+        {
+            start_tab(t, &app.tx);
+            dirty = true;
+        }
         if let Some(t) = app.tabs.get(app.current)
             && t.name != title
         {

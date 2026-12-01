@@ -92,6 +92,8 @@ fn status_icon(t: &Tab, tick: u64) -> Span<'static> {
                 c_attention()
             }),
         )
+    } else if matches!(t.life, Life::Idle) {
+        Span::styled("○", fg(c_dim()))
     } else if matches!(t.life, Life::Starting) {
         Span::styled(spinner(tick), fg(c_dim()))
     } else if t.working() {
