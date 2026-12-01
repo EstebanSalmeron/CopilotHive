@@ -39,9 +39,13 @@ async fn run_project(
     c.on_warn(move |w| {
         let _ = tx_warn.send((idx, Msg::Warn(w)));
     });
+    let tx_elicit = tx.clone();
+    c.on_elicit(move |e| {
+        let _ = tx_elicit.send((idx, Msg::Elicit(e)));
+    });
     c.request(
         "initialize",
-        json!({"protocolVersion":1,"clientCapabilities":{}}),
+        json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}}}),
         short,
         &mut dump,
         &mut on_perm,

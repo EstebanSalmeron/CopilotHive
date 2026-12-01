@@ -8,6 +8,7 @@ macro_rules! tr_fmt {
 
 mod clipboard;
 mod dashboard;
+mod elicit;
 mod gitbranch;
 mod history;
 mod input;
@@ -24,15 +25,16 @@ mod theme;
 mod tour;
 mod widgets;
 
-use crate::acp::{self, ConfigOpt, Ctl, Perm, Update};
+use crate::acp::{self, ConfigOpt, Ctl, Elicit, Perm, Update};
 use crate::agents::{self, AgentDef};
 use crate::config::Project;
 use crate::events::{Status, Tree};
 use anyhow::{Context, Result, bail};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as Term, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
@@ -49,6 +51,7 @@ type Tx = UnboundedSender<(usize, Msg)>;
 enum Msg {
     Update(Update),
     Perm(Perm),
+    Elicit(Elicit),
     Lines(Vec<String>),
     Ready,
     Session(String),
@@ -145,6 +148,7 @@ struct Tab {
     cache: Option<Cache>,
     tree: Tree,
     perm: Option<Perm>,
+    elicit: Option<elicit::Prompt>,
     /// Context window usage from ACP `usage_update`: (used, size).
     ctx: Option<(u64, u64)>,
     life: Life,
@@ -234,6 +238,7 @@ impl Tab {
             cache: None,
             tree: Tree::default(),
             perm: None,
+            elicit: None,
             ctx: None,
             life: Life::Starting,
             busy: false,
@@ -398,10 +403,15 @@ impl Tab {
         }
     }
 
+    fn needs_attention(&self) -> bool {
+        self.perm.is_some() || self.elicit.is_some()
+    }
+
     fn cancel_turn(&mut self) {
         if self.working() {
-            // Dropping the pending permission replies "cancelled" so the request loop can continue.
+            // Dropping pending requests replies "cancelled" so the request loop can continue.
             self.perm = None;
+            self.elicit = None;
             let _ = self.ctl.send(Ctl::Cancel);
         }
     }
@@ -567,6 +577,7 @@ impl App {
                 t.push(Item::Note(note));
             }
             Msg::Perm(p) => t.perm = Some(p),
+            Msg::Elicit(e) => t.elicit = Some(elicit::Prompt::new(e)),
             Msg::Lines(ls) => {
                 ls.iter().for_each(|l| t.tree.apply(l));
                 if let Some(sid) = t.sid.clone() {
@@ -583,6 +594,7 @@ impl App {
             Msg::Done(reason) => {
                 t.busy = false;
                 t.perm = None;
+                t.elicit = None;
                 if reason == "cancelled" {
                     t.push(Item::Note(
                         settings::tr("turno cancelado", "turn cancelled").into(),
@@ -594,6 +606,7 @@ impl App {
                 t.life = Life::Failed(e);
                 t.busy = false;
                 t.perm = None;
+                t.elicit = None;
             }
             Msg::History(_) | Msg::Open(_) | Msg::MonthUsage(_) => {}
         }
@@ -602,7 +615,7 @@ impl App {
     fn animating(&self) -> bool {
         self.tabs
             .iter()
-            .any(|t| t.perm.is_some() || t.working() || matches!(t.life, Life::Starting))
+            .any(|t| t.needs_attention() || t.working() || matches!(t.life, Life::Starting))
     }
 
     fn has_modal(&self) -> bool {
@@ -617,7 +630,7 @@ impl App {
             || self.multi.is_some()
             || self.jump.is_some()
             || self.prompts.is_some()
-            || self.tabs[self.current].perm.is_some()
+            || self.tabs[self.current].needs_attention()
     }
 
     fn cycle_focus(&mut self, delta: isize) {
@@ -816,6 +829,45 @@ impl App {
             }
         }
         false
+    }
+
+    /// Handles bracketed paste: inserts sanitized text into the prompt without sending it.
+    fn on_paste(&mut self, text: &str) -> bool {
+        if self.help
+            || self.tour.is_some()
+            || self.confirm.is_some()
+            || self.selector.is_some()
+            || self.settings.is_some()
+            || self.mcp.is_some()
+            || self.open.is_some()
+            || self.history.is_some()
+            || self.jump.is_some()
+            || self.multi.is_some()
+            || self.custom_empty()
+        {
+            return false;
+        }
+        if let Some(p) = &mut self.prompts {
+            return p.on_paste(text);
+        }
+        let t = &mut self.tabs[self.current];
+        if t.perm.is_some() {
+            return false;
+        }
+        if let Some(el) = &mut t.elicit {
+            return el.on_paste(text);
+        }
+        let clean = clipboard::sanitize(text);
+        if clean.is_empty() {
+            return false;
+        }
+        t.editor.insert_str(&clean);
+        t.typing = true;
+        self.focus = Pane::Transcript;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        true
     }
 
     /// Returns true to quit.
@@ -1045,6 +1097,20 @@ impl App {
                 KeyCode::Char('A') => self.confirm = Some(Confirm::AllowAll),
                 KeyCode::Char('!') => return self.jump_attention(),
                 _ => {}
+            }
+            return false;
+        }
+        if let Some(el) = &mut t.elicit {
+            if code == KeyCode::Char('!') && !el.wants_text() {
+                return self.jump_attention();
+            }
+            match el.on_key(k) {
+                elicit::Action::None => {}
+                elicit::Action::Cancel => t.elicit = None,
+                elicit::Action::Submit(note) => {
+                    t.elicit = None;
+                    t.push(Item::Note(note));
+                }
             }
             return false;
         }
@@ -1500,7 +1566,7 @@ impl App {
         let n = self.tabs.len();
         if let Some(i) = (1..=n)
             .map(|d| (self.current + d) % n)
-            .find(|&i| self.tabs[i].perm.is_some())
+            .find(|&i| self.tabs[i].needs_attention())
         {
             self.current = i;
         }
@@ -1652,22 +1718,30 @@ pub async fn run(projects: Vec<Project>, focus: usize) -> Result<()> {
         tick: 0,
     };
     app.refresh_branches();
-    struct MouseGuard;
-    impl Drop for MouseGuard {
+    struct TermGuard;
+    impl Drop for TermGuard {
         fn drop(&mut self) {
-            let _ = execute!(std::io::stdout(), DisableMouseCapture);
+            let _ = execute!(
+                std::io::stdout(),
+                DisableMouseCapture,
+                DisableBracketedPaste
+            );
         }
     }
-    // ratatui::init installs a panic hook that restores the terminal; wrap it to also disable mouse capture.
+    // ratatui::init installs a panic hook that restores the terminal; wrap it to also disable mouse capture and bracketed paste.
     let mut term = ratatui::init();
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        let _ = execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
         prev_hook(info);
     }));
-    let r = match execute!(std::io::stdout(), EnableMouseCapture) {
+    let r = match execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste) {
         Ok(()) => {
-            let _mouse = MouseGuard;
+            let _guard = TermGuard;
             event_loop(&mut term, &mut app, &mut rx).await
         }
         Err(e) => Err(e.into()),
@@ -1711,6 +1785,11 @@ async fn event_loop(
                         dirty = true;
                     }
                     app.track_current();
+                }
+                Term::Paste(text) => {
+                    if app.on_paste(&text) {
+                        dirty = true;
+                    }
                 }
                 Term::Resize(..) => dirty = true,
                 _ => {}
@@ -2098,6 +2177,34 @@ mod tests {
         assert!(a.dash == Dash::Side);
         assert!(a.tabs[0].typing);
         assert_eq!(a.tabs[0].editor.text, "haz audit");
+    }
+
+    #[test]
+    fn paste_inserts_into_draft_without_sending_and_preserves_formatting() {
+        let mut a = app(vec![tab("a")]);
+        assert!(!a.tabs[0].typing);
+        assert!(a.on_paste("  linea 1\r\n\r\n\t\x1b[1mlinea 2\x1b[0m\rlinea 3"));
+        assert!(a.tabs[0].typing);
+        assert!(!a.tabs[0].busy);
+        assert!(a.tabs[0].items.is_empty());
+        assert_eq!(a.tabs[0].editor.text, "  linea 1\n\n    linea 2\nlinea 3");
+
+        // Ignored while a modal is open
+        a.help = true;
+        assert!(!a.on_paste("ignored"));
+        a.help = false;
+
+        // Pasting in prompts form goes to name (single line) or body (multiline)
+        a.tabs[0].typing = false;
+        a.on_key(key(KeyCode::Char('p')));
+        a.on_key(key(KeyCode::Char('n')));
+        assert!(a.on_paste("mi\nnombre"));
+        a.on_key(key(KeyCode::Tab));
+        assert!(a.on_paste("linea A\r\nlinea B"));
+        a.on_key(key(KeyCode::Enter)); // save
+        a.tabs[0].editor.take();
+        a.on_key(key(KeyCode::Enter)); // apply
+        assert_eq!(a.tabs[0].editor.text, "linea A\nlinea B");
     }
 
     #[test]

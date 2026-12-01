@@ -76,13 +76,13 @@ pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
 fn status_icon(t: &Tab, tick: u64) -> Span<'static> {
     if matches!(t.life, Life::Failed(_)) {
         Span::styled("✖", bold(c_error()))
-    } else if t.perm.is_some() {
+    } else if t.needs_attention() {
         let c = if blink_on(tick) {
             c_attention()
         } else {
             c_dim()
         };
-        Span::styled("⚠", bold(c))
+        Span::styled(if t.perm.is_some() { "⚠" } else { "?" }, bold(c))
     } else if t.allow_all {
         Span::styled(
             "↯",
@@ -126,7 +126,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         .tabs
         .iter()
         .enumerate()
-        .filter(|(i, t)| *i != app.current && t.perm.is_some())
+        .filter(|(i, t)| *i != app.current && t.needs_attention())
         .count();
     let (dash, help) = (app.dash, app.help);
     let modal_open = app.has_modal();
@@ -224,6 +224,10 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         modals::draw_selector(s, f, area);
     } else if t.perm.is_some() {
         modals::draw_perm(t, f, area, tick, others_pending);
+    } else if let Some(el) = &t.elicit {
+        if let Some(pos) = el.draw(&t.name, f, area, tick, others_pending) {
+            f.set_cursor_position(pos);
+        }
     } else if let Some(pos) = cursor.filter(|_| t.typing && !modal_open) {
         f.set_cursor_position(pos);
     }
@@ -307,7 +311,7 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
                 for t in members {
                     n += 1;
                     work |= t.working();
-                    perm |= t.perm.is_some();
+                    perm |= t.needs_attention();
                 }
                 let sel = *g == cur_group;
                 let style = if sel {
@@ -463,7 +467,7 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
     );
 
     if patrol_box_w > 0 {
-        let pending_perm = app.tabs.iter().any(|t| t.perm.is_some());
+        let pending_perm = app.tabs.iter().any(Tab::needs_attention);
         let (title, border) = if pending_perm {
             let b = if blink_on(tick) {
                 c_attention()
@@ -1043,7 +1047,7 @@ fn draw_transcript(t: &mut Tab, f: &mut Frame, area: Rect, tick: u64, focused: b
         ),
         _ => (tr("listo", "ready").into(), c_ok()),
     };
-    let border = if t.perm.is_some() {
+    let border = if t.needs_attention() {
         c_attention()
     } else if focused {
         c_accent()
@@ -1266,6 +1270,14 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             out.extend(wrap(
                 &Line::styled(
                     tr("  ⚠ permiso pendiente", "  ⚠ permission pending"),
+                    bold(c_attention()),
+                ),
+                w,
+            ));
+        } else if t.elicit.is_some() {
+            out.extend(wrap(
+                &Line::styled(
+                    tr("  ? pregunta pendiente", "  ? question pending"),
                     bold(c_attention()),
                 ),
                 w,
@@ -1582,6 +1594,23 @@ fn draw_status(
             ),
             bold(c_attention()),
         )
+    } else if let Some(el) = &t.elicit {
+        let mut h = if el.wants_text() {
+            vec![
+                ("Enter", tr("responder", "submit")),
+                ("Esc", tr("cancelar", "cancel")),
+            ]
+        } else {
+            vec![
+                ("↑↓ / 1-9", tr("elegir", "pick")),
+                ("Enter", tr("responder", "submit")),
+                ("Esc", tr("cancelar", "cancel")),
+            ]
+        };
+        if others > 0 && !el.wants_text() {
+            h.push(("!", tr("siguiente pendiente", "next pending")));
+        }
+        hints(&h)
     } else if t.perm.is_some() {
         let mut h = vec![
             ("y", tr("aprobar", "approve")),

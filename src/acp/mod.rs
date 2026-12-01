@@ -19,6 +19,8 @@ pub struct Client {
     ctl_reqs: HashMap<u64, String>,
     /// Callback for unmatched JSON-RPC error responses (e.g. failed `Ctl::SetConfig`).
     on_warn: Option<Box<dyn FnMut(String) + Send>>,
+    /// Callback for `elicitation/create` form requests.
+    on_elicit: Option<Box<dyn FnMut(Elicit) + Send>>,
 }
 
 /// Picks the option to auto-approve a `session/request_permission` request.
@@ -150,6 +152,33 @@ pub struct Perm {
     pub reply: oneshot::Sender<Option<String>>,
 }
 
+/// A pending `elicitation/create` form request; answer through `reply` with the
+/// form content object (`None` or a dropped sender cancels).
+pub struct Elicit {
+    pub params: Value,
+    pub reply: oneshot::Sender<Option<Value>>,
+}
+
+enum Pending {
+    Perm(oneshot::Receiver<Option<String>>),
+    Elicit(oneshot::Receiver<Option<Value>>),
+}
+
+impl Pending {
+    async fn recv(&mut self) -> Value {
+        match self {
+            Pending::Perm(rx) => match rx.await {
+                Ok(Some(opt)) => json!({"outcome":{"outcome":"selected","optionId":opt}}),
+                _ => json!({"outcome":{"outcome":"cancelled"}}),
+            },
+            Pending::Elicit(rx) => match rx.await {
+                Ok(Some(content)) => json!({"action":"accept","content":content}),
+                _ => json!({"action":"cancel"}),
+            },
+        }
+    }
+}
+
 impl Client {
     pub fn spawn(cwd: &str, extra_dirs: &[String], disabled_mcp: &[String]) -> Result<Self> {
         let mut child = Command::new("copilot")
@@ -177,6 +206,7 @@ impl Client {
             ctl: None,
             ctl_reqs: HashMap::new(),
             on_warn: None,
+            on_elicit: None,
         })
     }
 
@@ -188,6 +218,11 @@ impl Client {
     /// Receives warnings for unmatched JSON-RPC error responses (e.g. `Ctl::SetConfig`).
     pub fn on_warn(&mut self, cb: impl FnMut(String) + Send + 'static) {
         self.on_warn = Some(Box::new(cb));
+    }
+
+    /// Handles `elicitation/create` form requests from the agent.
+    pub fn on_elicit(&mut self, cb: impl FnMut(Elicit) + Send + 'static) {
+        self.on_elicit = Some(Box::new(cb));
     }
 
     fn check_unmatched_response(&mut self, msg: &Value) {
@@ -309,50 +344,61 @@ impl Client {
             };
             match (msg.get("method").and_then(Value::as_str), msg.get("id")) {
                 (Some(m), Some(rid)) => {
-                    let reply = if m == "session/request_permission" {
-                        let (reply, mut rx) = oneshot::channel();
+                    let mut pending = if m == "session/request_permission" {
+                        let (reply, rx) = oneshot::channel();
                         on_perm(Perm {
                             params: msg["params"].clone(),
                             reply,
                         });
-                        loop {
-                            tokio::select! {
-                                res = &mut rx => break match res {
-                                    Ok(Some(opt)) => {
-                                        json!({"outcome":{"outcome":"selected","optionId":opt}})
-                                    }
-                                    _ => json!({"outcome":{"outcome":"cancelled"}}),
-                                },
-                                line = self.stdout.next_line() => match line? {
-                                    Some(l) => {
-                                        dump(&l)?;
-                                        if let Ok(m) = serde_json::from_str::<Value>(&l) {
-                                            if m.get("method").is_none()
-                                                && m.get("id") == Some(&json!(id))
-                                            {
-                                                if let Some(err) = m.get("error") {
-                                                    bail!("{method} failed: {err}");
-                                                }
-                                                return Ok(m["result"].clone());
-                                            }
-                                            if m.get("method").is_none() && m.get("id").is_some() {
-                                                self.check_unmatched_response(&m);
-                                            }
-                                            if m.get("method").is_some() && m.get("id").is_some() {
-                                                queued.push_back(m);
-                                            }
-                                        }
-                                    }
-                                    None => bail!("copilot closed stdout while waiting for {method}"),
-                                },
-                            }
+                        Pending::Perm(rx)
+                    } else if m == "elicitation/create"
+                        && let Some(cb) = &mut self.on_elicit
+                    {
+                        if msg["params"]["mode"] != "form" {
+                            let err = json!({"code":-32602,"message":"only form elicitation is supported"});
+                            self.send(&json!({"jsonrpc":"2.0","id":rid,"error":err}))
+                                .await?;
+                            continue;
                         }
+                        let (reply, rx) = oneshot::channel();
+                        cb(Elicit {
+                            params: msg["params"].clone(),
+                            reply,
+                        });
+                        Pending::Elicit(rx)
                     } else {
                         // Unsupported client capability (fs, terminal...).
                         let err = json!({"code":-32601,"message":"method not supported"});
                         self.send(&json!({"jsonrpc":"2.0","id":rid,"error":err}))
                             .await?;
                         continue;
+                    };
+                    let reply = loop {
+                        tokio::select! {
+                            res = pending.recv() => break res,
+                            line = self.stdout.next_line() => match line? {
+                                Some(l) => {
+                                    dump(&l)?;
+                                    if let Ok(m) = serde_json::from_str::<Value>(&l) {
+                                        if m.get("method").is_none()
+                                            && m.get("id") == Some(&json!(id))
+                                        {
+                                            if let Some(err) = m.get("error") {
+                                                bail!("{method} failed: {err}");
+                                            }
+                                            return Ok(m["result"].clone());
+                                        }
+                                        if m.get("method").is_none() && m.get("id").is_some() {
+                                            self.check_unmatched_response(&m);
+                                        }
+                                        if m.get("method").is_some() && m.get("id").is_some() {
+                                            queued.push_back(m);
+                                        }
+                                    }
+                                }
+                                None => bail!("copilot closed stdout while waiting for {method}"),
+                            },
+                        }
                     };
                     self.send(&json!({"jsonrpc":"2.0","id":rid,"result":reply}))
                         .await?;
@@ -403,6 +449,7 @@ mod tests {
             ctl: None,
             ctl_reqs: HashMap::new(),
             on_warn: None,
+            on_elicit: None,
         }
     }
 
@@ -602,6 +649,36 @@ printf '{"id":1,"result":[%s,%s]}\n' "$r1" "$r2""#;
                 r["params"]["value"].as_str()
             ),
             (Some("allow_all"), Some("on"))
+        );
+    }
+
+    #[tokio::test]
+    async fn handles_elicitation_form_and_rejects_url_mode() {
+        let mut c = fake(
+            r#"read req
+echo '{"jsonrpc":"2.0","id":10,"method":"elicitation/create","params":{"mode":"url","url":"https://example.com"}}'
+read r1
+echo '{"jsonrpc":"2.0","id":11,"method":"elicitation/create","params":{"mode":"form","message":"Pick?","requestedSchema":{"type":"object","properties":{"c":{"type":"string","enum":["A","B"]}}}}}'
+read r2
+echo "{\"id\":1,\"result\":[$r1,$r2]}""#,
+        );
+        c.on_elicit(|e| {
+            let _ = e.reply.send(Some(json!({"c": "B"})));
+        });
+        let r = c
+            .request(
+                "m",
+                json!({}),
+                Duration::from_secs(5),
+                &mut |_| Ok(()),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(r[0]["error"]["code"], json!(-32602));
+        assert_eq!(
+            r[1]["result"],
+            json!({"action": "accept", "content": {"c": "B"}})
         );
     }
 
