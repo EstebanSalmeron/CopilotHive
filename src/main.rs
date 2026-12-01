@@ -36,9 +36,9 @@ async fn main() -> Result<()> {
                 Some(p) => p,
                 None => config::default_path()?,
             };
-            let mut projects = match config::load(&path) {
+            let (mut projects, lazy) = match config::load(&path) {
                 Ok(p) => p,
-                Err(_) if here => vec![],
+                Err(_) if here => (vec![], false),
                 Err(e) => return Err(e),
             };
             let focus = if here {
@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
             } else {
                 0
             };
-            tui::run(projects, focus).await
+            tui::run(projects, focus, lazy).await
         }
         Some("spike") => spike(args).await,
         _ => bail!(USAGE),
