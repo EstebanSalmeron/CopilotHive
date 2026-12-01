@@ -15,6 +15,12 @@ thread_local! {
     static LIGHT: Cell<bool> = const { Cell::new(false) };
     static CATPPUCCIN: Cell<bool> = const { Cell::new(false) };
     static EN: Cell<bool> = const { Cell::new(false) };
+    static LAZY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lazy start: only the focused tab starts its session at launch (applies on next launch).
+pub fn lazy() -> bool {
+    LAZY.get()
 }
 
 pub fn light() -> bool {
@@ -44,6 +50,7 @@ struct Saved {
     theme: Option<String>,
     palette: Option<String>,
     lang: Option<String>,
+    lazy_start: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -51,7 +58,8 @@ fn path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config/copilot-hive/settings.toml"))
 }
 
-pub fn load() {
+/// `lazy_default` comes from the projects config; a saved setting overrides it.
+pub fn load(lazy_default: bool) {
     let saved: Saved = path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| toml::from_str(&t).ok())
@@ -59,6 +67,7 @@ pub fn load() {
     LIGHT.set(saved.theme.as_deref() == Some("light"));
     CATPPUCCIN.set(saved.palette.as_deref() == Some("catppuccin"));
     EN.set(saved.lang.as_deref() == Some("en"));
+    LAZY.set(saved.lazy_start.unwrap_or(lazy_default));
 }
 
 fn save() -> std::io::Result<()> {
@@ -73,11 +82,14 @@ fn save() -> std::io::Result<()> {
     let palette = if catppuccin() { "catppuccin" } else { "tokyo" };
     std::fs::write(
         p,
-        format!("theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\n"),
+        format!(
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\n",
+            lazy()
+        ),
     )
 }
 
-const ROWS: usize = 3;
+const ROWS: usize = 4;
 
 pub(super) struct Menu {
     sel: usize,
@@ -104,6 +116,8 @@ impl Menu {
                     LIGHT.set(!light());
                 } else if self.sel == 1 {
                     EN.set(!is_en());
+                } else if self.sel == 3 {
+                    LAZY.set(!lazy());
                 } else {
                     CATPPUCCIN.set(!catppuccin());
                 }
@@ -135,6 +149,14 @@ impl Menu {
                     "Catppuccin"
                 } else {
                     "Tokyo Night"
+                }),
+            ),
+            (
+                tr("Inicio", "Startup"),
+                value(if lazy() {
+                    tr("Perezoso", "Lazy")
+                } else {
+                    tr("Todo", "All")
                 }),
             ),
         ];
@@ -180,6 +202,17 @@ impl Menu {
 mod tests {
     use super::*;
     use ratatui::style::Color;
+
+    #[test]
+    fn fourth_row_toggles_lazy_start() {
+        let mut m = Menu::new();
+        let l = lazy();
+        for _ in 0..3 {
+            m.on_key(KeyCode::Down);
+        }
+        m.on_key(KeyCode::Enter);
+        assert_eq!(lazy(), !l);
+    }
 
     #[test]
     fn rows_toggle_theme_and_language() {

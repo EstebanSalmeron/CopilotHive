@@ -1635,7 +1635,8 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
     if projects.is_empty() {
         bail!("no projects configured (add [[projects]] entries to the config file)");
     }
-    settings::load();
+    settings::load(lazy);
+    let lazy = settings::lazy();
     let (tx, mut rx) = unbounded_channel();
     let mut tabs = vec![];
     for (i, p) in projects.iter().enumerate() {
