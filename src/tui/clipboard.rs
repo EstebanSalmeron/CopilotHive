@@ -45,8 +45,8 @@ pub(super) fn write_text(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Strips ANSI escapes and control chars, trailing spaces and runs of blank lines.
-fn normalize(s: &str) -> String {
+/// Normalizes line endings, expands tabs, and strips ANSI escapes and control chars.
+pub(super) fn sanitize(s: &str) -> String {
     let mut clean = String::with_capacity(s.len());
     let s = s.replace("\r\n", "\n").replace('\r', "\n");
     let mut it = s.chars().peekable();
@@ -63,6 +63,12 @@ fn normalize(s: &str) -> String {
             c => clean.push(c),
         }
     }
+    clean
+}
+
+/// Strips ANSI escapes and control chars, trailing spaces and runs of blank lines.
+fn normalize(s: &str) -> String {
+    let clean = sanitize(s);
     let mut out: Vec<&str> = Vec::new();
     for l in clean.lines().map(str::trim_end) {
         if !(l.is_empty() && out.last().is_none_or(|p| p.is_empty())) {

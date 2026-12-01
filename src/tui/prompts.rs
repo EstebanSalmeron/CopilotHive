@@ -145,6 +145,28 @@ impl Menu {
         Ok(())
     }
 
+    pub(super) fn on_paste(&mut self, text: &str) -> bool {
+        let Mode::Form {
+            in_body,
+            name,
+            body,
+            ..
+        } = &mut self.mode
+        else {
+            return false;
+        };
+        let clean = clipboard::sanitize(text);
+        if clean.is_empty() {
+            return false;
+        }
+        if *in_body {
+            body.insert_str(&clean);
+        } else {
+            name.insert_str(&clean.replace('\n', " "));
+        }
+        true
+    }
+
     pub(super) fn on_key(&mut self, k: KeyEvent) -> Action {
         match &self.mode {
             Mode::List => self.on_list_key(k.code),

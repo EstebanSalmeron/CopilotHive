@@ -22,6 +22,11 @@ impl Editor {
         self.cursor += c.len_utf8();
     }
 
+    pub fn insert_str(&mut self, s: &str) {
+        self.text.insert_str(self.cursor, s);
+        self.cursor += s.len();
+    }
+
     pub fn backspace(&mut self) {
         if let Some(c) = self.text[..self.cursor].chars().next_back() {
             self.cursor -= c.len_utf8();
@@ -168,5 +173,15 @@ mod tests {
         assert!(e.is_empty());
         e.insert('a');
         assert_eq!(e.text, "a");
+    }
+
+    #[test]
+    fn insert_str_inserts_at_cursor() {
+        let mut e = ed("aéb");
+        e.left();
+        e.insert_str("12\n34");
+        assert_eq!(e.text, "aé12\n34b");
+        e.insert('!');
+        assert_eq!(e.text, "aé12\n34!b");
     }
 }
