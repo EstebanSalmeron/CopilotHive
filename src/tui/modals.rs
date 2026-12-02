@@ -251,8 +251,8 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "Esc",
             tr(
-                "salir del prompt; en modo normal cancela el turno",
-                "leave the prompt; in normal mode cancels the turn",
+                "salir del prompt; en modo normal cancela el turno (confirma)",
+                "leave the prompt; in normal mode cancels the turn (confirms)",
             ),
         ),
         (

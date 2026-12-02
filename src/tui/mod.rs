@@ -479,6 +479,7 @@ enum Confirm {
     CloseTab,
     Clear,
     Restart,
+    CancelTurn,
 }
 
 enum SelTarget {
@@ -945,6 +946,7 @@ impl App {
                 Confirm::Clear => self.restart_current(true),
                 Confirm::Restart => self.restart_current(false),
                 Confirm::AllowAll => self.tabs[self.current].set_allow_all(true),
+                Confirm::CancelTurn => self.tabs[self.current].cancel_turn(),
             }
             return false;
         }
@@ -1271,7 +1273,7 @@ impl App {
                     self.dash = Dash::Side;
                 }
             }
-            KeyCode::Esc => t.cancel_turn(),
+            KeyCode::Esc if t.working() => self.confirm = Some(Confirm::CancelTurn),
             _ => {}
         }
         false
@@ -1977,6 +1979,33 @@ mod tests {
         assert!(a.on_key(key(KeyCode::Char('y'))));
         a.tabs[1].busy = false;
         assert!(a.on_key(key(KeyCode::Char('q'))));
+    }
+
+    #[test]
+    fn esc_cancel_turn_needs_confirmation() {
+        let mut a = app(vec![tab("a")]);
+        let (ctl_tx, mut ctl_rx) = unbounded_channel();
+        a.tabs[0].ctl = ctl_tx;
+
+        // Idle: Esc does nothing and does not arm confirmation.
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.confirm.is_none());
+        assert!(ctl_rx.try_recv().is_err());
+
+        // Working: first Esc arms confirmation; a second Esc dismisses without cancelling.
+        a.tabs[0].busy = true;
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.confirm == Some(Confirm::CancelTurn));
+        assert!(ctl_rx.try_recv().is_err());
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.confirm.is_none());
+        assert!(ctl_rx.try_recv().is_err());
+
+        // Working: Esc followed by 'y' sends Ctl::Cancel.
+        a.on_key(key(KeyCode::Esc));
+        a.on_key(key(KeyCode::Char('y')));
+        assert!(a.confirm.is_none());
+        assert!(matches!(ctl_rx.try_recv(), Ok(Ctl::Cancel)));
     }
 
     #[test]
