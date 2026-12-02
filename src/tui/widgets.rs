@@ -1588,6 +1588,14 @@ fn draw_status(
             },
             bold(c_attention()),
         )
+    } else if confirm == Some(&Confirm::CancelTurn) {
+        Line::styled(
+            tr(
+                " ¿Cancelar el turno en curso?  y: cancelar · otra tecla: volver",
+                " Cancel the running turn?  y: cancel · any other key: back",
+            ),
+            bold(c_attention()),
+        )
     } else if confirm.is_some() {
         Line::styled(
             tr(
