@@ -289,6 +289,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             ),
         ),
         (
+            "v",
+            tr(
+                "vista Git: grafo de commits, diffs y workspaces (solo lectura)",
+                "Git view: commit graph, diffs and workspaces (read-only)",
+            ),
+        ),
+        (
             "H",
             tr(
                 "historial: conversaciones anteriores del proyecto",

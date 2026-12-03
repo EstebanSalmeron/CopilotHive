@@ -9,6 +9,7 @@ macro_rules! tr_fmt {
 mod clipboard;
 mod dashboard;
 mod elicit;
+mod git;
 mod gitbranch;
 mod history;
 mod input;
@@ -60,6 +61,7 @@ enum Msg {
     Failed(String),
     History(history::Loaded),
     Open(open::Loaded),
+    Git(git::Loaded),
     MonthUsage(HashMap<String, u64>),
 }
 
@@ -511,6 +513,7 @@ pub struct App {
     selector: Option<Selector>,
     history: Option<history::History>,
     open: Option<open::Browser>,
+    git: Option<git::View>,
     settings: Option<settings::Menu>,
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
@@ -565,6 +568,14 @@ impl App {
             }
             return;
         }
+        if let Msg::Git(ev) = m {
+            let act = self
+                .git
+                .as_mut()
+                .map_or(git::Action::None, |g| g.on_loaded(ev));
+            self.handle_git_action(act);
+            return;
+        }
         // Late messages from a closed tab find no id and are dropped.
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
@@ -614,14 +625,16 @@ impl App {
                 t.perm = None;
                 t.elicit = None;
             }
-            Msg::History(_) | Msg::Open(_) | Msg::MonthUsage(_) => {}
+            Msg::History(_) | Msg::Open(_) | Msg::Git(_) | Msg::MonthUsage(_) => {}
         }
     }
 
     fn animating(&self) -> bool {
-        self.tabs
-            .iter()
-            .any(|t| t.needs_attention() || t.working() || matches!(t.life, Life::Starting))
+        self.git.as_ref().is_some_and(git::View::loading)
+            || self
+                .tabs
+                .iter()
+                .any(|t| t.needs_attention() || t.working() || matches!(t.life, Life::Starting))
     }
 
     fn has_modal(&self) -> bool {
@@ -712,6 +725,11 @@ impl App {
     fn on_mouse(&mut self, m: MouseEvent) -> bool {
         if self.has_modal() || self.dash == Dash::Full {
             return false;
+        }
+        if let Some(g) = &mut self.git {
+            let (dirty, act) = g.on_mouse(m);
+            self.handle_git_action(act);
+            return dirty;
         }
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -846,6 +864,7 @@ impl App {
             || self.settings.is_some()
             || self.mcp.is_some()
             || self.open.is_some()
+            || self.git.is_some()
             || self.history.is_some()
             || self.jump.is_some()
             || self.multi.is_some()
@@ -880,6 +899,7 @@ impl App {
     fn on_key(&mut self, k: KeyEvent) -> bool {
         let quit = self.on_key_inner(k);
         self.track_current();
+        self.sync_git_tab();
         quit
     }
 
@@ -1121,6 +1141,53 @@ impl App {
             }
             return false;
         }
+        if self.git.is_some() {
+            match code {
+                KeyCode::Char('}') => return self.switch_group(1),
+                KeyCode::Char('{') => return self.switch_group(-1),
+                KeyCode::Char('`' | '§') => {
+                    self.toggle_last_tab();
+                    return false;
+                }
+                KeyCode::Char('s') => {
+                    self.git = None;
+                    self.dash = Dash::Full;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                KeyCode::Char('d') => {
+                    self.git = None;
+                    self.dash = match self.dash {
+                        Dash::Side | Dash::Full => Dash::Hidden,
+                        Dash::Hidden => Dash::Side,
+                    };
+                    if self.dash != Dash::Side {
+                        self.focus = Pane::Transcript;
+                    }
+                    return false;
+                }
+                KeyCode::Char('?') => {
+                    self.help = true;
+                    return false;
+                }
+                KeyCode::Char('q') => {
+                    if self.tabs.iter().any(Tab::working) {
+                        self.confirm = Some(Confirm::Quit);
+                    } else {
+                        return true;
+                    }
+                    return false;
+                }
+                _ => {
+                    let act = self
+                        .git
+                        .as_mut()
+                        .map_or(git::Action::None, |g| g.on_key(code));
+                    self.handle_git_action(act);
+                    return false;
+                }
+            }
+        }
         let scroll_target = if t.typing {
             Pane::Transcript
         } else {
@@ -1219,6 +1286,7 @@ impl App {
                     self.focus = Pane::Transcript;
                 }
             }
+            KeyCode::Char('v') => self.open_git(),
             KeyCode::Char('A') if t.allow_all => t.set_allow_all(false),
             KeyCode::Char('A') => self.confirm = Some(Confirm::AllowAll),
             KeyCode::Char('m') => self.open_selector(true),
@@ -1372,6 +1440,90 @@ impl App {
             }
         }
         changed
+    }
+
+    /// Folders belonging to a tab: its `cwd` followed by any `extra_dirs`.
+    fn tab_dirs(t: &Tab) -> Vec<PathBuf> {
+        std::iter::once(&t.cwd)
+            .chain(&t.extra_dirs)
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    /// Opens the read-only Git view for the current tab's folder(s).
+    fn open_git(&mut self) {
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        self.focus = Pane::Transcript;
+        let dirs = Self::tab_dirs(&self.tabs[self.current]);
+        let (view, act) = git::View::open(dirs);
+        self.git = Some(view);
+        self.handle_git_action(act);
+    }
+
+    /// Reloads the Git view when the active tab changes to a different set of folders.
+    fn sync_git_tab(&mut self) {
+        if self.custom_empty() {
+            self.git = None;
+            return;
+        }
+        let Some(cur) = self.tabs.get(self.current) else {
+            return;
+        };
+        let dirs = Self::tab_dirs(cur);
+        let act = match &mut self.git {
+            Some(g) if g.dirs() != dirs.as_slice() => g.switch_dirs(dirs),
+            _ => return,
+        };
+        self.handle_git_action(act);
+    }
+
+    fn handle_git_action(&mut self, act: git::Action) {
+        match act {
+            git::Action::None => {}
+            git::Action::Close => self.git = None,
+            git::Action::Discover { req, dirs } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let repos = git::discover_repos(&dirs);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Discovered(req, repos))));
+                    });
+                }
+            }
+            git::Action::LoadRepo {
+                req,
+                cwd,
+                all_branches,
+            } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let data = git::load_repo_blocking(&cwd, all_branches);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Repo(req, data))));
+                    });
+                }
+            }
+            git::Action::LoadCommit { req, root, hash } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let res = git::load_commit_blocking(&root, &hash);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Commit(req, res))));
+                    });
+                }
+            }
+            git::Action::LoadDiff { req, root, target } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let res = git::load_diff_blocking(&root, &target);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Diff(req, res))));
+                    });
+                }
+            }
+        }
     }
 
     /// Opens the past-sessions list for the current tab's folder.
@@ -1716,6 +1868,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         selector: None,
         history: None,
         open: None,
+        git: None,
         settings: None,
         mcp: None,
         multi: None,
@@ -1875,6 +2028,7 @@ mod tests {
             selector: None,
             history: None,
             open: None,
+            git: None,
             settings: None,
             mcp: None,
             multi: None,
@@ -2321,5 +2475,68 @@ mod tests {
         assert!((a.month_credits() - 2.7).abs() < 1e-9);
         a.on_msg(tid, Msg::Lines(vec![u(&cur_ts, 1_500_000_000)]));
         assert!((a.month_credits() - 3.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn git_view_toggle_dash_switch_and_tab_sync() {
+        let mut t1 = tab("a");
+        t1.cwd = "/tmp/repo-a".into();
+        let mut t2 = tab("b");
+        t2.cwd = "/tmp/repo-b".into();
+        let mut a = app(vec![t1, t2]);
+
+        // Open and close with `v`.
+        a.on_key(key(KeyCode::Char('v')));
+        assert!(a.git.is_some());
+        assert_eq!(
+            a.git.as_ref().unwrap().cwd(),
+            std::path::Path::new("/tmp/repo-a")
+        );
+
+        // Switching tabs while Git view is open reloads the new tab's cwd.
+        a.on_key(key(KeyCode::Tab));
+        assert_eq!(a.current, 1);
+        assert_eq!(
+            a.git.as_ref().unwrap().cwd(),
+            std::path::Path::new("/tmp/repo-b")
+        );
+
+        // `v` closes Git view.
+        a.on_key(key(KeyCode::Char('v')));
+        assert!(a.git.is_none());
+
+        // From Dash::Full, `v` switches to Git view.
+        a.on_key(key(KeyCode::Char('s')));
+        assert!(a.dash == Dash::Full);
+        a.on_key(key(KeyCode::Char('v')));
+        assert!(a.git.is_some());
+        assert!(a.dash != Dash::Full);
+
+        // From Git view, `s` closes Git and opens Dash::Full.
+        a.on_key(key(KeyCode::Char('s')));
+        assert!(a.git.is_none());
+        assert!(a.dash == Dash::Full);
+
+        // From Git view, `d` closes Git and toggles dashboard.
+        a.on_key(key(KeyCode::Char('v')));
+        assert!(a.git.is_some());
+        a.on_key(key(KeyCode::Char('d')));
+        assert!(a.git.is_none());
+        assert!(a.dash == Dash::Hidden);
+    }
+
+    #[test]
+    fn sync_git_tab_closes_git_when_entering_empty_custom_group() {
+        let mut t = tab("a");
+        t.group = Some("Core".into());
+        let mut a = app(vec![t]);
+
+        a.on_key(key(KeyCode::Char('v')));
+        assert!(a.git.is_some());
+
+        // Switching to the empty Custom Grouping closes the Git view.
+        a.on_key(key(KeyCode::Char('{')));
+        assert!(a.custom_empty());
+        assert!(a.git.is_none());
     }
 }

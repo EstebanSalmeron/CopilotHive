@@ -167,7 +167,11 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         (body, None)
     };
     let mut cursor = None;
-    if dash == Dash::Full {
+    if let Some(g) = &mut app.git {
+        app.panes.clear();
+        app.focus = Pane::Transcript;
+        g.draw(f, body.union(input), tick);
+    } else if dash == Dash::Full {
         app.panes.clear();
         app.focus = Pane::Transcript;
         dashboard::draw(&app.tabs[app.current], f, body.union(input), tick);
@@ -211,15 +215,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         cursor = draw_input(&app.tabs[app.current], f, input);
     }
     let t = &app.tabs[app.current];
-    draw_status(
-        t,
-        f,
-        status,
-        app.confirm.as_ref(),
-        dash == Dash::Full,
-        others_pending,
-        app.groups().len() > 1,
-    );
+    draw_status(app, f, status, others_pending);
     if app.confirm == Some(Confirm::AllowAll) {
         modals::draw_confirm(f, area);
     } else if let Some(s) = &app.selector {
@@ -1540,15 +1536,12 @@ fn draw_input(t: &Tab, f: &mut Frame, area: Rect) -> Option<(u16, u16)> {
     Some((inner.x + cc as u16, inner.y + (cr - top) as u16))
 }
 
-fn draw_status(
-    t: &Tab,
-    f: &mut Frame,
-    area: Rect,
-    confirm: Option<&Confirm>,
-    full: bool,
-    others: usize,
-    grouped: bool,
-) {
+fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
+    let t = &app.tabs[app.current];
+    let confirm = app.confirm.as_ref();
+    let full = app.dash == Dash::Full;
+    let git_open = app.git.is_some();
+    let grouped = app.groups().len() > 1;
     let line = if confirm == Some(&Confirm::AllowAll) {
         Line::styled(
             tr(
@@ -1633,6 +1626,16 @@ fn draw_status(
         }
         h.push(("Tab", tr("proyecto", "project")));
         hints(&h)
+    } else if git_open {
+        hints(&[
+            ("↑↓/jk", tr("navegar", "navigate")),
+            ("[]/hl", "panel"),
+            ("a", tr("todas/HEAD", "all/HEAD")),
+            ("r", tr("refrescar", "refresh")),
+            ("v/Esc", tr("cerrar", "close")),
+            ("Tab", tr("proyecto", "project")),
+            ("?", tr("ayuda", "help")),
+        ])
     } else if t.typing {
         hints(&[
             ("Enter", tr("enviar", "send")),
@@ -1669,6 +1672,7 @@ fn draw_status(
             ("M", "MCP"),
             ("p", "prompts"),
             ("H", tr("historial", "history")),
+            ("v", "git"),
             ("m", tr("modelo", "model")),
             (
                 "A",
@@ -3020,5 +3024,16 @@ mod tests {
             header_alert.contains("⚠ alerta") && header_alert.contains("\\▄███▄/"),
             "alert patrol box missing:\n{header_alert}"
         );
+    }
+
+    #[test]
+    fn status_bar_prefers_git_hints_over_typing() {
+        let mut t = tab("a");
+        t.typing = true;
+        let mut a = app(vec![t]);
+        a.git = Some(super::super::git::View::open(vec![std::path::PathBuf::from("/tmp")]).0);
+        let s = screen(&mut a, 160, 20);
+        assert!(s.contains("[]/hl") && s.contains("v/Esc"), "{s}");
+        assert!(!s.contains("Alt+Enter"), "{s}");
     }
 }
