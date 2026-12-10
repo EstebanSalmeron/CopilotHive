@@ -1,4 +1,5 @@
 //! Right-hand DB console (`D` / `/db`): connections + objects on the left, SQL console and results on the right.
+use super::clipboard;
 use super::input::Editor;
 use super::settings::tr;
 use super::theme::*;
@@ -137,6 +138,7 @@ pub(super) struct Panel {
     del_armed: bool,
     msg: Option<(bool, String)>,
     tick: u64,
+    copied: Option<std::time::Instant>,
 }
 
 fn env_color(e: Env) -> Color {
@@ -178,6 +180,25 @@ impl Panel {
             del_armed: false,
             msg,
             tick: 0,
+            copied: None,
+        }
+    }
+
+    /// Copies the error (or status) message, or the result table as TSV when there is no error.
+    fn copy(&mut self) {
+        let text = match (&self.msg, &self.result) {
+            (Some((true, m)), _) => m.clone(),
+            (_, Some(t)) => std::iter::once(&t.cols)
+                .chain(&t.rows)
+                .map(|r| r.join("\t"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            (Some((_, m)), None) => m.clone(),
+            _ => return,
+        };
+        match clipboard::write_text(&text) {
+            Ok(()) => self.copied = Some(std::time::Instant::now()),
+            Err(e) => self.note(true, format!("{e:#}")),
         }
     }
 
@@ -479,6 +500,7 @@ impl Panel {
             KeyCode::Char('a') => self.form = Some(Form::new(&self.projects)),
             KeyCode::Char('x') => self.disconnect(),
             KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('y') => self.copy(),
             KeyCode::Char('d') if self.session.is_none() && !self.conns.is_empty() => {
                 if was_armed {
                     let c = self.conns.remove(self.sel);
@@ -520,6 +542,7 @@ impl Panel {
             }
             KeyCode::Enter => self.submit_console(),
             KeyCode::Char('j') if ctrl => e.insert('\n'),
+            KeyCode::Char('y') if ctrl => self.copy(),
             KeyCode::Char('u') if ctrl => e.kill_line(),
             KeyCode::Char('w') if ctrl => e.kill_word(),
             KeyCode::Char(c) if !ctrl => e.insert(c),
@@ -544,6 +567,7 @@ impl Panel {
             KeyCode::End | KeyCode::Char('G') => self.edge(false),
             KeyCode::Right | KeyCode::Char('l') => self.col_off += 1,
             KeyCode::Left | KeyCode::Char('h') => self.col_off = self.col_off.saturating_sub(1),
+            KeyCode::Char('y') => self.copy(),
             KeyCode::Tab => self.focus = Focus::Nav,
             KeyCode::BackTab => self.focus = Focus::Console,
             KeyCode::Esc => self.focus = Focus::Console,
@@ -581,6 +605,7 @@ impl Panel {
             Focus::Nav => vec![
                 ("Enter", tr("conectar/abrir", "connect/open")),
                 ("a", tr("añadir", "add")),
+                ("y", tr("copiar", "copy")),
                 ("d d", tr("borrar", "delete")),
                 ("x", tr("desconectar", "disconnect")),
                 ("r", tr("refrescar", "refresh")),
@@ -591,12 +616,14 @@ impl Panel {
             Focus::Console => vec![
                 ("Enter", tr("ejecutar", "run")),
                 ("Alt+Enter", tr("nueva línea", "newline")),
+                ("Ctrl+Y", tr("copiar", "copy")),
                 ("Tab", tr("resultados", "results")),
                 ("Esc", tr("lista", "list")),
             ],
             Focus::Results => vec![
                 ("↑↓ PgUp/Dn", tr("filas", "rows")),
                 ("←→", tr("columnas", "columns")),
+                ("y", tr("copiar", "copy")),
                 ("Tab", tr("lista", "list")),
                 ("Esc", tr("consola", "console")),
             ],
@@ -738,6 +765,12 @@ impl Panel {
                 format!("· {shown} "),
                 fg(if err { c_error() } else { c_dim() }),
             ));
+        }
+        if self
+            .copied
+            .is_some_and(|c| c.elapsed() < Duration::from_secs(2))
+        {
+            t.push(Span::styled("✓ copied ", fg(c_ok())));
         }
         let b = block(Line::from(t), if on { c_accent() } else { c_border() });
         let inner = b.inner(area);
