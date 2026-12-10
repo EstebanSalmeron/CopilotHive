@@ -1,6 +1,7 @@
 mod acp;
 mod agents;
 mod config;
+mod db;
 mod events;
 mod history;
 mod tui;

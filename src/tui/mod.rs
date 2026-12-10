@@ -10,6 +10,7 @@ mod branch;
 mod clipboard;
 mod code;
 mod dashboard;
+mod dbpanel;
 mod elicit;
 mod finder;
 mod git;
@@ -195,6 +196,9 @@ struct Tab {
     pending: Option<session::Pending>,
     /// Read-only code browser shown in place of the sidebar.
     code: Option<code::Browser>,
+    db: Option<dbpanel::Panel>,
+    /// A `/db <question>` prompt is in flight; its SQL reply goes to the DB console.
+    db_wait: bool,
 }
 
 impl Drop for Tab {
@@ -277,6 +281,8 @@ impl Tab {
             extra_dirs: vec![],
             pending: None,
             code: None,
+            db: None,
+            db_wait: false,
         }
     }
 
@@ -419,6 +425,17 @@ impl Tab {
         }
     }
 
+    /// Sends `full` to the agent but shows only `shown` in the transcript.
+    fn send_hidden(&mut self, shown: String, full: String) -> bool {
+        if self.prompts.send((full, vec![])).is_err() {
+            return false;
+        }
+        self.push(Item::User(shown));
+        self.busy = true;
+        self.scroll.off = 0;
+        true
+    }
+
     fn needs_attention(&self) -> bool {
         self.perm.is_some() || self.elicit.is_some()
     }
@@ -454,6 +471,7 @@ enum Pane {
     Subagents,
     Mcp,
     Code,
+    Db,
 }
 
 /// Top-down scroll state for a sidebar box (0 = top).
@@ -649,6 +667,19 @@ impl App {
                 self.record_month(s, n);
             }
             Msg::Done(reason) => {
+                if std::mem::take(&mut t.db_wait)
+                    && reason != "cancelled"
+                    && let Some(d) = &mut t.db
+                {
+                    let sql = t.items.iter().rev().find_map(|i| match i {
+                        Item::Agent(a) => crate::db::extract_sql(a),
+                        _ => None,
+                    });
+                    match sql {
+                        Some(sql) => d.suggest(&sql),
+                        None => d.note_error("the agent did not return a SQL block"),
+                    }
+                }
                 t.busy = false;
                 t.perm = None;
                 t.elicit = None;
@@ -681,6 +712,10 @@ impl App {
                 .code
                 .as_ref()
                 .is_some_and(code::Browser::indexing)
+            || self.tabs[self.current]
+                .db
+                .as_ref()
+                .is_some_and(dbpanel::Panel::busy)
             || self
                 .tabs
                 .iter()
@@ -727,7 +762,7 @@ impl App {
 
     fn side_scroll_mut(&mut self, pane: Pane) -> Option<&mut SideScroll> {
         match pane {
-            Pane::Transcript | Pane::Code => None,
+            Pane::Transcript | Pane::Code | Pane::Db => None,
             Pane::Dashboard => Some(&mut self.dash_scroll),
             Pane::Subagents => Some(&mut self.tabs[self.current].sub_scroll),
             Pane::Mcp => Some(&mut self.tabs[self.current].mcp_scroll),
@@ -735,6 +770,12 @@ impl App {
     }
 
     fn scroll_pane(&mut self, pane: Pane, delta: isize) {
+        if pane == Pane::Db {
+            if let Some(d) = &mut self.tabs[self.current].db {
+                d.scroll(delta);
+            }
+            return;
+        }
         if pane == Pane::Code {
             if let Some(c) = &mut self.tabs[self.current].code {
                 c.scroll(delta);
@@ -758,6 +799,9 @@ impl App {
     }
 
     fn scroll_pane_page(&mut self, pane: Pane, up: bool) {
+        if pane == Pane::Db {
+            return self.scroll_pane(pane, if up { -10 } else { 10 });
+        }
         if pane == Pane::Code {
             let step = self.tabs[self.current]
                 .code
@@ -773,6 +817,12 @@ impl App {
     }
 
     fn scroll_pane_edge(&mut self, pane: Pane, top: bool) {
+        if pane == Pane::Db {
+            if let Some(d) = &mut self.tabs[self.current].db {
+                d.edge(top);
+            }
+            return;
+        }
         if pane == Pane::Code {
             if let Some(c) = &mut self.tabs[self.current].code {
                 c.edge(top);
@@ -812,6 +862,22 @@ impl App {
             self.focus = Pane::Code;
             if let Some(c) = &mut t.code {
                 c.on_mouse(m);
+            }
+            return true;
+        }
+        if matches!(
+            m.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && self.pane_at(m.column, m.row) == Some(Pane::Db)
+        {
+            let t = &mut self.tabs[self.current];
+            t.sel = None;
+            t.typing = false;
+            self.focus = Pane::Db;
+            match m.kind {
+                MouseEventKind::ScrollUp => self.scroll_pane(Pane::Db, -3),
+                MouseEventKind::ScrollDown => self.scroll_pane(Pane::Db, 3),
+                _ => {}
             }
             return true;
         }
@@ -966,6 +1032,12 @@ impl App {
         }
         if let Some(el) = &mut t.elicit {
             return el.on_paste(text);
+        }
+        if self.focus == Pane::Db
+            && !t.typing
+            && let Some(d) = &mut t.db
+        {
+            return d.on_paste(text);
         }
         let clean = clipboard::sanitize(text);
         if clean.is_empty() {
@@ -1197,6 +1269,26 @@ impl App {
         let ctrl = mods.contains(KeyModifiers::CONTROL);
         let alt = mods.contains(KeyModifiers::ALT);
         let t = &mut self.tabs[self.current];
+        if self.focus == Pane::Db
+            && !t.typing
+            && t.perm.is_none()
+            && t.elicit.is_none()
+            && let Some(d) = &mut t.db
+        {
+            match d.on_key(code, mods) {
+                dbpanel::Key::Handled => return false,
+                dbpanel::Key::Blur => {
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                dbpanel::Key::Close => {
+                    t.db = None;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                dbpanel::Key::Unhandled => {}
+            }
+        }
         match code {
             KeyCode::Tab | KeyCode::BackTab
                 if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
@@ -1339,6 +1431,24 @@ impl App {
                     t.editor.insert('\n')
                 }
                 KeyCode::Enter => match t.editor.text.trim() {
+                    q if q.starts_with("/db ") => {
+                        let rest = q[4..].trim();
+                        let (spec, question) = match rest.strip_prefix('@') {
+                            Some(r) => {
+                                let (n, q) = r.split_once(char::is_whitespace).unwrap_or((r, ""));
+                                (Some(n.to_string()), q.trim().to_string())
+                            }
+                            None => (None, rest.to_string()),
+                        };
+                        t.editor.take();
+                        t.typing = false;
+                        self.ask_db(spec, question);
+                    }
+                    "/db" => {
+                        t.editor.take();
+                        t.typing = false;
+                        self.open_db();
+                    }
                     "/clear" | "/restart" => {
                         let fresh = t.editor.text.trim() == "/clear";
                         t.editor.take();
@@ -1399,8 +1509,10 @@ impl App {
             )),
             KeyCode::Char('x') if t.working() => self.confirm = Some(Confirm::CloseTab),
             KeyCode::Char('x') => self.close_current(),
-            KeyCode::Char('d') if t.code.is_some() => {
+            KeyCode::Char('D') => self.open_db(),
+            KeyCode::Char('d') if t.code.is_some() || t.db.is_some() => {
                 t.code = None;
+                t.db = None;
                 self.dash = Dash::Side;
                 self.focus = Pane::Transcript;
             }
@@ -1418,6 +1530,7 @@ impl App {
                     t.code = None;
                     self.focus = Pane::Transcript;
                 } else {
+                    t.db = None;
                     t.code = Some(code::Browser::open(std::path::PathBuf::from(&t.cwd)));
                     self.focus = Pane::Code;
                     if self.dash == Dash::Full {
@@ -1612,6 +1725,7 @@ impl App {
             self.dash = Dash::Side;
         }
         let t = &mut self.tabs[self.current];
+        t.db = None;
         if t.code.as_ref().is_none_or(|c| c.root() != root) {
             t.code = Some(code::Browser::open(root));
         }
@@ -1620,6 +1734,81 @@ impl App {
         }
         t.typing = false;
         self.focus = Pane::Code;
+    }
+
+    /// Projects whose DB connections a tab shows: itself, or every member of a group session
+    /// (its folders matched to the single-project tabs, else named after the folder).
+    fn db_projects(&self, i: usize) -> Vec<String> {
+        let t = &self.tabs[i];
+        if t.extra_dirs.is_empty() {
+            return vec![t.name.clone()];
+        }
+        let mut out: Vec<String> = vec![];
+        for dir in Self::tab_dirs(t) {
+            let dir = dir.to_string_lossy().into_owned();
+            let name = self
+                .tabs
+                .iter()
+                .find(|o| o.extra_dirs.is_empty() && o.cwd == dir)
+                .map(|o| o.name.clone())
+                .or_else(|| {
+                    std::path::Path::new(&dir)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                });
+            if let Some(n) = name.filter(|n| !out.contains(n)) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    /// `/db [@conn] <question>`: opens the console on that connection (default: first dev; `@` alone
+    /// lists them) and has the agent write the SQL.
+    fn ask_db(&mut self, spec: Option<String>, question: String) {
+        if self.tabs[self.current].db.is_none() {
+            self.open_db();
+        } else {
+            self.focus = Pane::Db;
+        }
+        let t = &mut self.tabs[self.current];
+        let Some(d) = &mut t.db else { return };
+        let question = Some(question).filter(|q| !q.is_empty());
+        if let Err(e) = d.ask(spec.as_deref(), question) {
+            t.push(Item::Note(format!("/db: {e}")));
+        }
+    }
+
+    /// Hands queued `/db` questions to the agent once their connection is ready.
+    fn poll_db(&mut self) {
+        for t in &mut self.tabs {
+            let Some(d) = &mut t.db else { continue };
+            if let Some((shown, full)) = d.tick()
+                && !t.db_wait
+                && t.send_hidden(shown, full)
+            {
+                t.db_wait = true;
+            }
+        }
+    }
+
+    /// Toggles the DB console in the right-hand panel (replaces the code browser).
+    fn open_db(&mut self) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let projects = self.db_projects(self.current);
+        let t = &mut self.tabs[self.current];
+        if t.db.is_some() {
+            t.db = None;
+            self.focus = Pane::Transcript;
+            return;
+        }
+        t.code = None;
+        t.typing = false;
+        t.db = Some(dbpanel::Panel::open(projects));
+        self.focus = Pane::Db;
     }
 
     /// Opens the read-only Git view for the current tab's folder(s).
@@ -2174,6 +2363,7 @@ async fn event_loop(
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             app.tick += 1;
+            app.poll_db();
             if app.tick.is_multiple_of(10) {
                 dirty |= app.refresh_branches();
             }
@@ -2528,6 +2718,18 @@ mod tests {
     }
 
     #[test]
+    fn group_session_aggregates_member_projects_for_db() {
+        let mut ts: Vec<Tab> = ["a", "b", "g"].iter().map(|n| tab(n)).collect();
+        for (t, d) in ts.iter_mut().zip(["/w/a", "/w/b", "/w/a"]) {
+            t.cwd = d.into();
+        }
+        ts[2].extra_dirs = vec!["/w/b".into(), "/w/unknown".into()];
+        let a = app(ts);
+        assert_eq!(a.db_projects(0), ["a"]);
+        assert_eq!(a.db_projects(2), ["a", "b", "unknown"]);
+    }
+
+    #[test]
     fn prompts_modal_saves_draft_and_applies_to_editor() {
         let mut a = app(vec![tab("a"), tab("b")]);
         // Type a draft in tab a and press Ctrl+S
@@ -2612,6 +2814,23 @@ mod tests {
         a.tabs[0].editor.take();
         a.on_key(key(KeyCode::Enter)); // apply
         assert_eq!(a.tabs[0].editor.text, "linea A\nlinea B");
+    }
+
+    #[test]
+    fn tab_moves_between_elicit_fields() {
+        let mut a = app(vec![tab("a"), tab("b")]);
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.on_msg(
+            0,
+            Msg::Elicit(Elicit {
+                params: serde_json::json!({"message":"Q","requestedSchema":{"type":"object","properties":{
+                    "a":{"type":"string","enum":["X","Y"]},"b":{"type":"string"}}}}),
+                reply,
+            }),
+        );
+        a.on_key(key(KeyCode::Tab));
+        assert_eq!(a.current, 0);
+        assert_eq!(a.tabs[0].elicit.as_ref().map(|e| e.focus_idx()), Some(1));
     }
 
     #[test]
