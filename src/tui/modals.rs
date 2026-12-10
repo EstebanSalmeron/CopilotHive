@@ -291,8 +291,8 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "v",
             tr(
-                "vista Git: grafo de commits, diffs y workspaces (solo lectura)",
-                "Git view: commit graph, diffs and workspaces (read-only)",
+                "vista Git: grafo, diffs, workspaces; b = cambiar/crear rama",
+                "Git view: graph, diffs, workspaces; b = switch/create branch",
             ),
         ),
         (

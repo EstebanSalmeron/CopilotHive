@@ -97,7 +97,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `d` / `s` | Toggle sidebar dashboard / full subagents view |
 | `c` | Read-only code browser (click a symbol → definition, `Backspace` back, `w` wrap, `Esc` close file) |
 | `Ctrl+P` | Fuzzy-find a file in the session's projects and open it in the code browser |
-| `v` | Read-only Git view (commit graph, changed files, diffs) |
+| `v` | Git view (commit graph, changed files, diffs); `b` inside it switches or creates branches |
 | `]` / `[` | Cycle pane focus (or mouse click / scroll wheel) |
 | `y` / `n` / `a` | Approve / deny / always approve permission (`!` jumps to next pending) |
 | `m` / `e` | Change model / reasoning effort |
