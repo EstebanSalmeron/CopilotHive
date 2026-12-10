@@ -1,6 +1,6 @@
 [package]
 name = "copilot-hive"
-version = "1.7.0"
+version = "1.7.1"
 edition = "2024"
 description = "Multi-project TUI and agent dashboard for GitHub Copilot CLI"
 repository = "https://github.com/EstebanSalmeron/CopilotHive"

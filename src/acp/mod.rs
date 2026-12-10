@@ -197,8 +197,8 @@ impl Pending {
 
 impl Client {
     pub fn spawn(cwd: &str, extra_dirs: &[String], disabled_mcp: &[String]) -> Result<Self> {
-        let mut child = Command::new("copilot")
-            .args(["--acp", "--stdio"])
+        let mut cmd = Command::new("copilot");
+        cmd.args(["--acp", "--stdio"])
             .args(extra_dirs.iter().flat_map(|d| ["--add-dir", d.as_str()]))
             .args(
                 disabled_mcp
@@ -209,8 +209,10 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .process_group(0)
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
             .spawn()
             .context("failed to spawn `copilot --acp --stdio`")?;
         let stdin = child.stdin.take().context("no child stdin")?;

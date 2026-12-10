@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -207,6 +208,7 @@ pub fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn setsid() -> i32;
 }
@@ -246,6 +248,7 @@ impl Tunnel {
         // A new session (so also its own process group) detaches from our terminal; an
         // interactive shell left in a background group of the TUI's tty gets stopped.
         // SAFETY: setsid is async-signal-safe and touches no Rust state between fork and exec.
+        #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
                 setsid();
