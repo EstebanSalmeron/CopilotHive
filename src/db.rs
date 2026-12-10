@@ -215,6 +215,23 @@ pub fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
+/// Appends everything read from `r` to `sink`, keeping only the last ~2000 bytes.
+fn capture(mut r: impl Read + Send + 'static, sink: Arc<Mutex<String>>) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = r.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut s) = sink.lock() {
+                s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                let cut = s.floor_char_boundary(s.len().saturating_sub(2000));
+                s.drain(..cut);
+            }
+        }
+    });
+}
+
 /// A running port-forward script, in its own process group so it can be interrupted as a whole.
 #[derive(Clone)]
 pub struct Tunnel {
@@ -228,27 +245,17 @@ impl Tunnel {
         let mut child = Command::new(shell)
             .args(["-ic", cmd])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
             .context("could not start the forward command")?;
         let err = Arc::new(Mutex::new(String::new()));
-        if let Some(mut e) = child.stderr.take() {
-            let sink = err.clone();
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 1024];
-                while let Ok(n) = e.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    if let Ok(mut s) = sink.lock() {
-                        s.push_str(&String::from_utf8_lossy(&buf[..n]));
-                        let cut = s.floor_char_boundary(s.len().saturating_sub(2000));
-                        s.drain(..cut);
-                    }
-                }
-            });
+        if let Some(e) = child.stderr.take() {
+            capture(e, err.clone());
+        }
+        if let Some(o) = child.stdout.take() {
+            capture(o, err.clone());
         }
         Ok(Tunnel {
             child: Arc::new(Mutex::new(child)),
@@ -284,7 +291,19 @@ impl Tunnel {
                 );
             }
             if start.elapsed() > timeout {
-                bail!("timed out waiting for port {port}");
+                let e = self
+                    .err
+                    .lock()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                bail!(
+                    "timed out waiting for port {port}{}",
+                    if e.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — script output: {e}")
+                    }
+                );
             }
             std::thread::sleep(Duration::from_millis(300));
         }

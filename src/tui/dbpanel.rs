@@ -683,7 +683,7 @@ impl Panel {
         let b = block(" SQL ", if on { c_accent() } else { c_border() });
         let inner = b.inner(area);
         f.render_widget(b, area);
-        let (lines, (cx, cy)) = self.editor.layout(inner.width.saturating_sub(1) as usize);
+        let (lines, (cy, cx)) = self.editor.layout(inner.width.saturating_sub(1) as usize);
         let h = inner.height as usize;
         let top = (cy + 1).saturating_sub(h);
         let shown: Vec<Line> = lines
@@ -728,7 +728,17 @@ impl Panel {
             );
             return;
         }
-        let Some(tab) = &self.result else { return };
+        let Some(tab) = &self.result else {
+            if err {
+                f.render_widget(
+                    Paragraph::new(msg)
+                        .style(fg(c_error()))
+                        .wrap(ratatui::widgets::Wrap { trim: true }),
+                    inner,
+                );
+            }
+            return;
+        };
         if tab.cols.is_empty() {
             f.render_widget(Paragraph::new("OK").style(fg(c_ok())), inner);
             return;
