@@ -7,8 +7,10 @@ macro_rules! tr_fmt {
 }
 
 mod clipboard;
+mod code;
 mod dashboard;
 mod elicit;
+mod finder;
 mod git;
 mod gitbranch;
 mod history;
@@ -187,6 +189,8 @@ struct Tab {
     extra_dirs: Vec<String>,
     /// Set while a lazy tab has not started its session yet.
     pending: Option<session::Pending>,
+    /// Read-only code browser shown in place of the sidebar.
+    code: Option<code::Browser>,
 }
 
 impl Drop for Tab {
@@ -268,6 +272,7 @@ impl Tab {
             group: None,
             extra_dirs: vec![],
             pending: None,
+            code: None,
         }
     }
 
@@ -444,6 +449,7 @@ enum Pane {
     Dashboard,
     Subagents,
     Mcp,
+    Code,
 }
 
 /// Top-down scroll state for a sidebar box (0 = top).
@@ -518,6 +524,7 @@ pub struct App {
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
     jump: Option<jump::Jump>,
+    finder: Option<finder::Finder>,
     /// Tab that was current when the (empty) custom group was selected; see `custom_empty`.
     empty_view: Option<usize>,
     /// Number of sessions in sessions.toml, shown on the custom group chip.
@@ -631,6 +638,11 @@ impl App {
 
     fn animating(&self) -> bool {
         self.git.as_ref().is_some_and(git::View::loading)
+            || self.finder.as_ref().is_some_and(finder::Finder::loading)
+            || self.tabs[self.current]
+                .code
+                .as_ref()
+                .is_some_and(code::Browser::indexing)
             || self
                 .tabs
                 .iter()
@@ -648,12 +660,13 @@ impl App {
             || self.mcp.is_some()
             || self.multi.is_some()
             || self.jump.is_some()
+            || self.finder.is_some()
             || self.prompts.is_some()
             || self.tabs[self.current].needs_attention()
     }
 
     fn cycle_focus(&mut self, delta: isize) {
-        if self.dash != Dash::Side || self.panes.len() < 2 {
+        if self.dash == Dash::Full || self.panes.len() < 2 {
             return;
         }
         let i = self
@@ -676,7 +689,7 @@ impl App {
 
     fn side_scroll_mut(&mut self, pane: Pane) -> Option<&mut SideScroll> {
         match pane {
-            Pane::Transcript => None,
+            Pane::Transcript | Pane::Code => None,
             Pane::Dashboard => Some(&mut self.dash_scroll),
             Pane::Subagents => Some(&mut self.tabs[self.current].sub_scroll),
             Pane::Mcp => Some(&mut self.tabs[self.current].mcp_scroll),
@@ -684,6 +697,12 @@ impl App {
     }
 
     fn scroll_pane(&mut self, pane: Pane, delta: isize) {
+        if pane == Pane::Code {
+            if let Some(c) = &mut self.tabs[self.current].code {
+                c.scroll(delta);
+            }
+            return;
+        }
         if let Some(s) = self.side_scroll_mut(pane) {
             if delta < 0 {
                 s.up(delta.unsigned_abs());
@@ -701,6 +720,13 @@ impl App {
     }
 
     fn scroll_pane_page(&mut self, pane: Pane, up: bool) {
+        if pane == Pane::Code {
+            let step = self.tabs[self.current]
+                .code
+                .as_ref()
+                .map_or(1, |c| c.page()) as isize;
+            return self.scroll_pane(pane, if up { -step } else { step });
+        }
         let step = match self.side_scroll_mut(pane) {
             Some(s) => s.page(),
             None => self.tabs[self.current].scroll.page(),
@@ -709,6 +735,12 @@ impl App {
     }
 
     fn scroll_pane_edge(&mut self, pane: Pane, top: bool) {
+        if pane == Pane::Code {
+            if let Some(c) = &mut self.tabs[self.current].code {
+                c.edge(top);
+            }
+            return;
+        }
         if let Some(s) = self.side_scroll_mut(pane) {
             s.off = if top { 0 } else { s.max };
         } else {
@@ -730,6 +762,20 @@ impl App {
             let (dirty, act) = g.on_mouse(m);
             self.handle_git_action(act);
             return dirty;
+        }
+        if matches!(
+            m.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && self.pane_at(m.column, m.row) == Some(Pane::Code)
+        {
+            let t = &mut self.tabs[self.current];
+            t.sel = None;
+            t.typing = false;
+            self.focus = Pane::Code;
+            if let Some(c) = &mut t.code {
+                c.on_mouse(m);
+            }
+            return true;
         }
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -867,6 +913,7 @@ impl App {
             || self.git.is_some()
             || self.history.is_some()
             || self.jump.is_some()
+            || self.finder.is_some()
             || self.multi.is_some()
             || self.custom_empty()
         {
@@ -987,6 +1034,17 @@ impl App {
                 mcp::Action::Apply => {
                     self.mcp = None;
                     self.restart_current(false);
+                }
+            }
+            return false;
+        }
+        if let Some(fd) = &mut self.finder {
+            match fd.on_key(code) {
+                finder::Action::None => {}
+                finder::Action::Close => self.finder = None,
+                finder::Action::Open(root, path) => {
+                    self.finder = None;
+                    self.show_in_code(root, path);
                 }
             }
             return false;
@@ -1188,6 +1246,31 @@ impl App {
                 }
             }
         }
+        if ctrl && code == KeyCode::Char('p') {
+            self.open_finder();
+            return false;
+        }
+        if self.focus == Pane::Code && !t.typing {
+            match code {
+                KeyCode::Char('c') => {
+                    t.code = None;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                _ => {
+                    if let Some(c) = &mut t.code {
+                        match c.on_key(code) {
+                            code::Key::Handled => return false,
+                            code::Key::Blur => {
+                                self.focus = Pane::Transcript;
+                                return false;
+                            }
+                            code::Key::Unhandled => {}
+                        }
+                    }
+                }
+            }
+        }
         let scroll_target = if t.typing {
             Pane::Transcript
         } else {
@@ -1267,6 +1350,11 @@ impl App {
             )),
             KeyCode::Char('x') if t.working() => self.confirm = Some(Confirm::CloseTab),
             KeyCode::Char('x') => self.close_current(),
+            KeyCode::Char('d') if t.code.is_some() => {
+                t.code = None;
+                self.dash = Dash::Side;
+                self.focus = Pane::Transcript;
+            }
             KeyCode::Char('d') => {
                 self.dash = match self.dash {
                     Dash::Side | Dash::Full => Dash::Hidden,
@@ -1274,6 +1362,18 @@ impl App {
                 };
                 if self.dash != Dash::Side {
                     self.focus = Pane::Transcript;
+                }
+            }
+            KeyCode::Char('c') => {
+                if t.code.is_some() {
+                    t.code = None;
+                    self.focus = Pane::Transcript;
+                } else {
+                    t.code = Some(code::Browser::open(std::path::PathBuf::from(&t.cwd)));
+                    self.focus = Pane::Code;
+                    if self.dash == Dash::Full {
+                        self.dash = Dash::Side;
+                    }
                 }
             }
             KeyCode::Char('s') => {
@@ -1448,6 +1548,28 @@ impl App {
             .chain(&t.extra_dirs)
             .map(PathBuf::from)
             .collect()
+    }
+
+    fn open_finder(&mut self) {
+        let dirs = Self::tab_dirs(&self.tabs[self.current]);
+        self.finder = Some(finder::Finder::new(dirs));
+    }
+
+    /// Shows `path` in the current tab's code browser, rooted at the project `root` it belongs to.
+    fn show_in_code(&mut self, root: PathBuf, path: PathBuf) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let t = &mut self.tabs[self.current];
+        if t.code.as_ref().is_none_or(|c| c.root() != root) {
+            t.code = Some(code::Browser::open(root));
+        }
+        if let Some(c) = &mut t.code {
+            c.show(path);
+        }
+        t.typing = false;
+        self.focus = Pane::Code;
     }
 
     /// Opens the read-only Git view for the current tab's folder(s).
@@ -1873,6 +1995,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         mcp: None,
         multi: None,
         jump: None,
+        finder: None,
         empty_view: None,
         prompts: None,
         month_label: month.label,
@@ -2033,6 +2156,7 @@ mod tests {
             mcp: None,
             multi: None,
             jump: None,
+            finder: None,
             empty_view: None,
             prompts: None,
             month_label: crate::history::current_month().label,
@@ -2475,6 +2599,23 @@ mod tests {
         assert!((a.month_credits() - 2.7).abs() < 1e-9);
         a.on_msg(tid, Msg::Lines(vec![u(&cur_ts, 1_500_000_000)]));
         assert!((a.month_credits() - 3.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ctrl_p_opens_finder_and_select_opens_code() {
+        let mut t = tab("a");
+        t.cwd = "/tmp".into();
+        let mut a = app(vec![t]);
+        a.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(a.finder.is_some());
+        a.finder = None;
+        let dir = std::env::temp_dir().join(format!("hive-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.rs"), "fn f() {}\n").unwrap();
+        a.show_in_code(dir.clone(), dir.join("f.rs"));
+        assert_eq!(a.focus, Pane::Code);
+        assert!(a.tabs[0].code.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
