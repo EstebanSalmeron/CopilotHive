@@ -3,14 +3,14 @@ use super::clipboard;
 use super::input::Editor;
 use super::settings::tr;
 use super::theme::*;
-use super::widgets::{block, trunc};
+use super::widgets::{block, centered, trunc};
 use crate::db::{self, Conn, Env, Kind, Obj, Session, Table};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
@@ -145,6 +145,8 @@ pub(super) struct Panel {
     /// Question waiting for the connection (`/db <question>`).
     ask: Option<String>,
     ask_ready: Option<(String, String)>,
+    /// `/db @` popup: pending question and highlighted connection.
+    chooser: Option<(Option<String>, usize)>,
     tick: u64,
     copied: Option<std::time::Instant>,
 }
@@ -207,6 +209,7 @@ impl Panel {
             cancelled: false,
             ask: None,
             ask_ready: None,
+            chooser: None,
             tick: 0,
             copied: None,
         }
@@ -230,24 +233,177 @@ impl Panel {
         }
     }
 
-    /// `/db <question>`: connects the first dev connection and queues the question for the agent.
-    pub(super) fn ask(&mut self, question: String) -> Result<(), String> {
-        let Some(i) = self.conns.iter().position(|c| c.env == Env::Dev) else {
-            return Err(tr(
-                "no hay ninguna conexión dev configurada",
-                "no dev connection configured",
-            )
-            .into());
+    /// `/db [@conn] [question]`: connects (`None` = first dev, `Some("")` = pick from a list)
+    /// and, with a question, queues it for the agent once the connection is ready.
+    pub(super) fn ask(
+        &mut self,
+        spec: Option<&str>,
+        question: Option<String>,
+    ) -> Result<(), String> {
+        if self.form.is_some() {
+            return Err(tr("termina el formulario primero", "finish the form first").into());
+        }
+        let i = match spec {
+            Some("") => {
+                if self.conns.is_empty() {
+                    return Err(tr(
+                        "no hay conexiones configuradas",
+                        "no connections configured",
+                    )
+                    .into());
+                }
+                self.chooser = Some((question, self.sel.min(self.conns.len() - 1)));
+                return Ok(());
+            }
+            Some(spec) => self.resolve(spec)?,
+            None => self
+                .conns
+                .iter()
+                .position(|c| c.env == Env::Dev)
+                .ok_or_else(|| {
+                    tr(
+                        "no hay ninguna conexión dev configurada",
+                        "no dev connection configured",
+                    )
+                })?,
         };
-        self.sel = i;
+        self.connect_to(i, question)
+    }
+
+    /// Finds a connection by `name`, `name:env` or `name/env`; without an env prefers dev.
+    fn resolve(&self, spec: &str) -> Result<usize, String> {
+        let (name, env) = match spec.rsplit_once([':', '/']) {
+            Some((n, e)) => match Env::ALL.iter().find(|x| x.label().eq_ignore_ascii_case(e)) {
+                Some(x) => (n, Some(*x)),
+                None => (spec, None),
+            },
+            None => (spec, None),
+        };
+        let exact: Vec<usize> = (0..self.conns.len())
+            .filter(|&i| self.conns[i].name.eq_ignore_ascii_case(name))
+            .collect();
+        let cands = if exact.is_empty() {
+            let mut f: Vec<(i32, usize)> = (0..self.conns.len())
+                .filter_map(|i| super::multi::fuzzy(name, &self.conns[i].name).map(|s| (s, i)))
+                .collect();
+            f.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
+            let best = f.first().map(|x| self.conns[x.1].name.clone());
+            f.into_iter()
+                .filter(|&(_, i)| Some(&self.conns[i].name) == best.as_ref())
+                .map(|x| x.1)
+                .collect()
+        } else {
+            exact
+        };
+        let pick = match env {
+            Some(e) => cands.iter().find(|&&i| self.conns[i].env == e),
+            None => cands
+                .iter()
+                .find(|&&i| self.conns[i].env == Env::Dev)
+                .or(cands.first()),
+        };
+        pick.copied().ok_or_else(|| {
+            format!(
+                "{} “{spec}”",
+                tr("no hay ninguna conexión llamada", "no connection named")
+            )
+        })
+    }
+
+    fn connect_to(&mut self, i: usize, question: Option<String>) -> Result<(), String> {
         self.focus = Focus::Nav;
-        self.ask = Some(question);
-        self.connect();
+        self.ask = question;
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.conn == self.conns[i])
+        {
+            if self.ask.is_none() {
+                return Ok(());
+            }
+            self.refresh();
+        } else {
+            self.sel = i;
+            self.connect();
+        }
         if self.rx.is_none() {
             self.ask = None;
             return Err(self.msg.as_ref().map_or_else(String::new, |m| m.1.clone()));
         }
         Ok(())
+    }
+
+    fn chooser_key(&mut self, code: KeyCode) {
+        let Some((_, sel)) = &mut self.chooser else {
+            return;
+        };
+        let last = self.conns.len().saturating_sub(1);
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(last),
+            KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
+            KeyCode::Esc | KeyCode::Char('q') => self.chooser = None,
+            KeyCode::Enter => {
+                if let Some((q, i)) = self.chooser.take()
+                    && let Err(e) = self.connect_to(i, q)
+                {
+                    self.note(true, e);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_chooser(&self, f: &mut Frame, area: Rect) {
+        let Some((q, sel)) = &self.chooser else {
+            return;
+        };
+        let h = (self.conns.len() as u16 + 4).min(area.height);
+        let r = centered(area, area.width.min(56), h);
+        f.render_widget(Clear, r);
+        let b = block(tr(" Elegir conexión ", " Choose connection "), c_accent());
+        let inner = b.inner(r);
+        f.render_widget(b, r);
+        let mut lines: Vec<Line> = self
+            .conns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut st = fg(env_color(c.env));
+                if i == *sel {
+                    st = st
+                        .bg(c_surface())
+                        .add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                let owner = if self.projects.len() > 1 {
+                    format!(" · {}", c.project)
+                } else {
+                    String::new()
+                };
+                Line::styled(
+                    trunc(
+                        &format!("● {} [{}]{owner}", c.name, c.env.label()),
+                        inner.width as usize,
+                    ),
+                    st,
+                )
+            })
+            .collect();
+        lines.push(Line::styled(
+            trunc(
+                if q.is_some() {
+                    tr(
+                        "Enter: conectar y preguntar · Esc",
+                        "Enter: connect and ask · Esc",
+                    )
+                } else {
+                    tr("Enter: conectar · Esc", "Enter: connect · Esc")
+                },
+                inner.width as usize,
+            ),
+            fg(c_dim()),
+        ));
+        let top = (*sel + 2).saturating_sub(inner.height as usize);
+        f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
     }
 
     /// Advances background work and returns the (shown, full) prompt once the connection is ready.
@@ -544,13 +700,18 @@ impl Panel {
             return;
         }
         let (c, pw) = (s.conn.clone(), s.password.clone());
+        let want_schema = self.ask.is_some();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(Reply::Ready(
-                db::list_objects(&c, &pw)
-                    .map(|o| (o, String::new()))
-                    .map_err(|e| format!("{e:#}")),
-            ));
+            let res = db::list_objects(&c, &pw).map(|o| {
+                let schema = if want_schema {
+                    db::schema_text(&c, &pw).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                (o, schema)
+            });
+            let _ = tx.send(Reply::Ready(res.map_err(|e| format!("{e:#}"))));
         });
         self.rx = Some(rx);
         self.pending = self.session.take();
@@ -559,6 +720,10 @@ impl Panel {
     pub(super) fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Key {
         if code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL) {
             self.cancel();
+            return Key::Handled;
+        }
+        if self.chooser.is_some() {
+            self.chooser_key(code);
             return Key::Handled;
         }
         if self.form.is_some() {
@@ -797,6 +962,13 @@ impl Panel {
                 ("Esc", tr("cancelar", "cancel")),
             ];
         }
+        if self.chooser.is_some() {
+            return vec![
+                ("↑↓", tr("mover", "move")),
+                ("Enter", tr("elegir", "choose")),
+                ("Esc", tr("cancelar", "cancel")),
+            ];
+        }
         if self.busy() {
             return vec![("Ctrl+C", tr("cancelar", "cancel"))];
         }
@@ -879,6 +1051,7 @@ impl Panel {
         self.draw_nav(f, nav, focused && self.focus == Focus::Nav);
         self.draw_console(f, console, focused && self.focus == Focus::Console);
         self.draw_results(f, results, focused && self.focus == Focus::Results);
+        self.draw_chooser(f, inner);
     }
 
     fn draw_nav(&self, f: &mut Frame, area: Rect, on: bool) {
@@ -1187,6 +1360,36 @@ mod tests {
             p.form.as_ref().map(|f| f.fields[3].value.as_str()),
             Some("my_db")
         );
+    }
+
+    #[test]
+    fn resolves_connection_by_name_and_env() {
+        let mut p = Panel::open(vec!["x".into()]);
+        p.form = None;
+        let c = |n: &str, env| Conn {
+            project: "x".into(),
+            name: n.into(),
+            env,
+            kind: Kind::Postgres,
+            db_name: "d".into(),
+            db_user: "u".into(),
+            port: 1,
+            forward: String::new(),
+        };
+        p.conns = vec![
+            c("listing", Env::Prod),
+            c("listing", Env::Dev),
+            c("sales", Env::Test),
+        ];
+        assert_eq!(p.resolve("listing"), Ok(1));
+        assert_eq!(p.resolve("listing:prod"), Ok(0));
+        assert_eq!(p.resolve("sal"), Ok(2));
+        assert!(p.resolve("nope").is_err());
+        assert!(p.ask(Some(""), None).is_ok() && p.chooser.is_some());
+        p.on_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(p.chooser.as_ref().map(|c| c.1), Some(1));
+        p.on_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(p.chooser.is_none());
     }
 
     #[test]

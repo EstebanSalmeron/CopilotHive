@@ -1396,10 +1396,17 @@ impl App {
                 }
                 KeyCode::Enter => match t.editor.text.trim() {
                     q if q.starts_with("/db ") => {
-                        let q = q[4..].trim().to_string();
+                        let rest = q[4..].trim();
+                        let (spec, question) = match rest.strip_prefix('@') {
+                            Some(r) => {
+                                let (n, q) = r.split_once(char::is_whitespace).unwrap_or((r, ""));
+                                (Some(n.to_string()), q.trim().to_string())
+                            }
+                            None => (None, rest.to_string()),
+                        };
                         t.editor.take();
                         t.typing = false;
-                        self.ask_db(q);
+                        self.ask_db(spec, question);
                     }
                     "/db" => {
                         t.editor.take();
@@ -1719,11 +1726,9 @@ impl App {
         out
     }
 
-    /// `/db <question>`: opens the console on the first dev connection and has the agent write the SQL.
-    fn ask_db(&mut self, question: String) {
-        if question.is_empty() {
-            return;
-        }
+    /// `/db [@conn] <question>`: opens the console on that connection (default: first dev; `@` alone
+    /// lists them) and has the agent write the SQL.
+    fn ask_db(&mut self, spec: Option<String>, question: String) {
         if self.tabs[self.current].db.is_none() {
             self.open_db();
         } else {
@@ -1731,7 +1736,8 @@ impl App {
         }
         let t = &mut self.tabs[self.current];
         let Some(d) = &mut t.db else { return };
-        if let Err(e) = d.ask(question) {
+        let question = Some(question).filter(|q| !q.is_empty());
+        if let Err(e) = d.ask(spec.as_deref(), question) {
             t.push(Item::Note(format!("/db: {e}")));
         }
     }
