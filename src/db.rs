@@ -215,6 +215,10 @@ pub fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
+unsafe extern "C" {
+    fn setsid() -> i32;
+}
+
 /// Appends everything read from `r` to `sink`, keeping only the last ~2000 bytes.
 fn capture(mut r: impl Read + Send + 'static, sink: Arc<Mutex<String>>) {
     std::thread::spawn(move || {
@@ -240,16 +244,23 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    pub fn start(cmd: &str) -> Result<Tunnel> {
+    pub fn start(cmd_line: &str) -> Result<Tunnel> {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut child = Command::new(shell)
-            .args(["-ic", cmd])
+        let mut cmd = Command::new(shell);
+        cmd.args(["-ic", cmd_line])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .context("could not start the forward command")?;
+            .stderr(Stdio::piped());
+        // A new session (so also its own process group) detaches from our terminal; an
+        // interactive shell left in a background group of the TUI's tty gets stopped.
+        // SAFETY: setsid is async-signal-safe and touches no Rust state between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                setsid();
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().context("could not start the forward command")?;
         let err = Arc::new(Mutex::new(String::new()));
         if let Some(e) = child.stderr.take() {
             capture(e, err.clone());
@@ -592,6 +603,13 @@ mod tests {
     fn parses_mysql_batch_output() {
         let r = parse_tsv("id\tnote\n1\ta\\tb\\nc\n");
         assert_eq!(r[1], ["1", "a\tb\nc"]);
+    }
+
+    #[test]
+    fn tunnel_reports_early_exit_with_output() {
+        let t = Tunnel::start("echo boom >&2; exit 3").unwrap();
+        let e = t.wait_ready(1, Duration::from_secs(10)).unwrap_err();
+        assert!(format!("{e}").contains("exited"));
     }
 
     #[test]
