@@ -296,6 +296,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             ),
         ),
         (
+            "c",
+            tr(
+                "código (solo lectura) en lugar del dashboard: clic en un símbolo salta a su definición",
+                "code (read-only) in place of the dashboard: click a symbol to jump to its definition",
+            ),
+        ),
+        (
             "H",
             tr(
                 "historial: conversaciones anteriores del proyecto",
