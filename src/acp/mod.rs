@@ -8,7 +8,23 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
 
+/// Terminates copilot's whole process group on drop so its MCP servers (npx -> node)
+/// don't outlive the session; `kill_on_drop` alone only reaches the direct child.
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0 {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", "--", &format!("-{pgid}")])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 pub struct Client {
+    _group: Group,
     _child: Child,
     stdin: ChildStdin,
     stdout: tokio::io::Lines<BufReader<ChildStdout>>,
@@ -194,11 +210,13 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
+            .process_group(0)
             .spawn()
             .context("failed to spawn `copilot --acp --stdio`")?;
         let stdin = child.stdin.take().context("no child stdin")?;
         let stdout = child.stdout.take().context("no child stdout")?;
         Ok(Self {
+            _group: Group(child.id()),
             _child: child,
             stdin,
             stdout: BufReader::new(stdout).lines(),
@@ -442,6 +460,7 @@ mod tests {
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         Client {
+            _group: Group(None),
             _child: child,
             stdin,
             stdout: BufReader::new(stdout).lines(),
