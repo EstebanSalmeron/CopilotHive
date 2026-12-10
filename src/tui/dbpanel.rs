@@ -125,6 +125,9 @@ pub(super) struct Panel {
     conns: Vec<Conn>,
     sel: usize,
     obj_sel: usize,
+    /// Fuzzy filter over the tables/views list; `filtering` = the box has the keyboard.
+    filter: String,
+    filtering: bool,
     session: Option<Session>,
     pending: Option<Session>,
     rx: Option<Receiver<Reply>>,
@@ -187,6 +190,8 @@ impl Panel {
             conns,
             sel: 0,
             obj_sel: 0,
+            filter: String::new(),
+            filtering: false,
             session: None,
             pending: None,
             rx: None,
@@ -416,6 +421,8 @@ impl Panel {
     }
 
     fn disconnect(&mut self) {
+        self.filter.clear();
+        self.filtering = false;
         self.session = None;
         self.pending = None;
         self.rx = None;
@@ -463,9 +470,67 @@ impl Panel {
         }
     }
 
+    /// Indices into the object list that match the filter, best match first.
+    fn visible(&self) -> Vec<usize> {
+        let Some(s) = &self.session else {
+            return vec![];
+        };
+        if self.filter.trim().is_empty() {
+            return (0..s.objs.len()).collect();
+        }
+        let mut scored: Vec<(i32, usize)> = s
+            .objs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                super::multi::fuzzy(&self.filter, &format!("{}.{}", o.schema, o.name))
+                    .map(|sc| (sc, i))
+            })
+            .collect();
+        scored.sort_by_key(|&(sc, i)| (std::cmp::Reverse(sc), i));
+        scored.into_iter().map(|(_, i)| i).collect()
+    }
+
+    fn filter_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Key {
+        let ctrl = mods.contains(KeyModifiers::CONTROL);
+        let len = self.visible().len();
+        match code {
+            KeyCode::Esc => {
+                self.filter.clear();
+                self.filtering = false;
+                self.obj_sel = 0;
+            }
+            KeyCode::Enter => {
+                self.filtering = false;
+                self.open_object();
+            }
+            KeyCode::Down => self.obj_sel = (self.obj_sel + 1).min(len.saturating_sub(1)),
+            KeyCode::Up => self.obj_sel = self.obj_sel.saturating_sub(1),
+            KeyCode::Tab => {
+                self.filtering = false;
+                self.focus = Focus::Console;
+            }
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.obj_sel = 0;
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.filter.clear();
+                self.obj_sel = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                self.filter.push(c);
+                self.obj_sel = 0;
+            }
+            _ => {}
+        }
+        Key::Handled
+    }
+
     fn open_object(&mut self) {
         let Some(s) = &self.session else { return };
-        if let Some(o) = s.objs.get(self.obj_sel) {
+        let idx = self.visible().get(self.obj_sel).copied();
+        if let Some(o) = idx.and_then(|i| s.objs.get(i)) {
             let sql = o.select_all(s.conn.kind);
             self.editor = Editor::default();
             self.editor.insert_str(&sql);
@@ -509,7 +574,7 @@ impl Panel {
             return Key::Handled;
         }
         match self.focus {
-            Focus::Nav => self.nav_key(code),
+            Focus::Nav => self.nav_key(code, mods),
             Focus::Console => self.console_key(code, mods),
             Focus::Results => self.results_key(code),
         }
@@ -579,9 +644,26 @@ impl Panel {
         }
     }
 
-    fn nav_key(&mut self, code: KeyCode) -> Key {
+    fn nav_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Key {
+        if self.session.is_some() {
+            if self.filtering {
+                return self.filter_key(code, mods);
+            }
+            match code {
+                KeyCode::Char('/') => {
+                    self.filtering = true;
+                    return Key::Handled;
+                }
+                KeyCode::Esc if !self.filter.is_empty() => {
+                    self.filter.clear();
+                    self.obj_sel = 0;
+                    return Key::Handled;
+                }
+                _ => {}
+            }
+        }
         let len = match &self.session {
-            Some(s) => s.objs.len(),
+            Some(_) => self.visible().len(),
             None => self.conns.len(),
         };
         let cur = if self.session.is_some() {
@@ -719,6 +801,21 @@ impl Panel {
             return vec![("Ctrl+C", tr("cancelar", "cancel"))];
         }
         match self.focus {
+            Focus::Nav if self.filtering => vec![
+                ("Enter", tr("abrir", "open")),
+                ("↑↓", tr("mover", "move")),
+                ("Esc", tr("limpiar", "clear")),
+            ],
+            Focus::Nav if self.session.is_some() => vec![
+                ("Enter", tr("abrir", "open")),
+                ("/", tr("buscar", "search")),
+                ("y", tr("copiar", "copy")),
+                ("x", tr("desconectar", "disconnect")),
+                ("r", tr("refrescar", "refresh")),
+                ("Tab", tr("consola", "console")),
+                ("Esc", tr("salir", "leave")),
+                ("q", tr("cerrar", "close")),
+            ],
             Focus::Nav => vec![
                 ("Enter", tr("conectar/abrir", "connect/open")),
                 ("a", tr("añadir", "add")),
@@ -799,9 +896,24 @@ impl Panel {
                 trunc(&format!("▾ {} [{}]", s.conn.name, s.conn.env.label()), w),
                 bold(env_color(s.conn.env)),
             ));
-            let rows = h.saturating_sub(1);
+            let show_filter = self.filtering || !self.filter.is_empty();
+            if show_filter {
+                let cursor = if self.filtering { "▏" } else { "" };
+                lines.push(Line::styled(
+                    trunc(&format!("/ {}{cursor}", self.filter), w),
+                    fg(if self.filtering { c_accent() } else { c_dim() }),
+                ));
+            }
+            let rows = h.saturating_sub(1 + usize::from(show_filter));
             let top = self.obj_sel.saturating_sub(rows.saturating_sub(1));
-            for (i, o) in s.objs.iter().enumerate().skip(top).take(rows) {
+            let vis = self.visible();
+            for (i, o) in vis
+                .iter()
+                .filter_map(|&k| s.objs.get(k))
+                .enumerate()
+                .skip(top)
+                .take(rows)
+            {
                 let icon = if o.kind == "table" { "▦" } else { "◇" };
                 let label = if s.conn.kind == Kind::Postgres && o.schema != "public" {
                     format!("{}.{}", o.schema, o.name)
@@ -1075,6 +1187,37 @@ mod tests {
             p.form.as_ref().map(|f| f.fields[3].value.as_str()),
             Some("my_db")
         );
+    }
+
+    #[test]
+    fn slash_filters_objects_fuzzily() {
+        let mut p = Panel::open(vec!["x".into()]);
+        p.form = None;
+        let obj = |n: &str| Obj {
+            schema: "public".into(),
+            name: n.into(),
+            kind: "table".into(),
+        };
+        p.session = Some(Session {
+            conn: Conn {
+                project: "x".into(),
+                name: "n".into(),
+                env: Env::Dev,
+                kind: Kind::Postgres,
+                db_name: "d".into(),
+                db_user: "u".into(),
+                port: 1,
+                forward: String::new(),
+            },
+            password: String::new(),
+            tunnel: None,
+            objs: vec![obj("orders"), obj("brand"), obj("brand_alias")],
+        });
+        p.on_key(KeyCode::Char('/'), KeyModifiers::NONE);
+        type_in(&mut p, "bra");
+        assert_eq!(p.visible(), vec![1, 2]);
+        p.on_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!p.filtering && p.visible().len() == 3);
     }
 
     #[test]
