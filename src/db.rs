@@ -361,11 +361,33 @@ pub struct Table {
     pub truncated: bool,
 }
 
+/// Finds a client on PATH, then in Homebrew locations where keg-only packages live.
+fn program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    for root in ["/opt/homebrew", "/usr/local"] {
+        for pkg in [
+            "libpq",
+            "postgresql@17",
+            "postgresql@16",
+            "postgresql@15",
+            "mysql-client",
+            "mysql",
+        ] {
+            dirs.push(PathBuf::from(format!("{root}/opt/{pkg}/bin")));
+        }
+    }
+    dirs.into_iter()
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
 fn command(c: &Conn, password: &str, sql: &str) -> Command {
     let port = c.port.to_string();
     match c.kind {
         Kind::Postgres => {
-            let mut cmd = Command::new("psql");
+            let mut cmd = Command::new(program("psql"));
             cmd.args(["-X", "-q", "-h", "127.0.0.1", "-p", &port, "-U", &c.db_user])
                 .args([
                     "-d",
@@ -381,7 +403,7 @@ fn command(c: &Conn, password: &str, sql: &str) -> Command {
             cmd
         }
         Kind::Mysql => {
-            let mut cmd = Command::new("mysql");
+            let mut cmd = Command::new(program("mysql"));
             cmd.args([
                 "-h",
                 "127.0.0.1",
@@ -412,8 +434,8 @@ pub fn run(c: &Conn, password: &str, sql: &str) -> Result<Table> {
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| match c.kind {
-            Kind::Postgres => "could not run `psql` (is it installed and on PATH?)",
-            Kind::Mysql => "could not run `mysql` (is it installed and on PATH?)",
+            Kind::Postgres => "`psql` not found: brew install libpq (it is keg-only; Hive also looks in /opt/homebrew/opt/libpq/bin)",
+            Kind::Mysql => "`mysql` not found: brew install mysql-client (Hive also looks in /opt/homebrew/opt/mysql-client/bin)",
         })?;
     let mut err = child.stderr.take();
     let err_thread = std::thread::spawn(move || {
