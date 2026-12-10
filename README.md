@@ -108,6 +108,22 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `M` / `S` / `A` | MCP servers / settings (theme & language) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
 
+### SQL console keys (`D` / `/db`)
+
+| Where | Key | Action |
+|-------|-----|--------|
+| Anywhere | `Ctrl+C` | Cancel a connect in progress or a running query |
+| Anywhere | `Esc` / `q` | Back / close the panel (closing stops the tunnel) |
+| Connections | `Enter` · `a` · `d d` | Connect (starts the forward command) · add · delete |
+| Tables | `/` · `Enter` · `r` · `x` | Fuzzy filter · open (`select … limit 100`) · refresh · disconnect |
+| Console | `Enter` · `Alt+Enter`/`Ctrl+J` | Run · newline |
+| Console | `↑↓` `PgUp/PgDn` wheel · `Ctrl+Y` | Move between lines · copy results/error |
+| Results | `↑↓` `PgUp/PgDn` · `←→` · `y` | Scroll rows · scroll columns · copy as TSV |
+| Any pane | `Tab` / `Shift+Tab` | Move between list, console and results |
+| Prod | `y` | Confirm a non-read-only statement |
+| Prompt | `/db <question>` | Agent writes the SQL on the only dev connection (picker if several) |
+| Prompt | `/db @name <question>` · `@name:prod` · `@` | Use that connection / pin the env / open the picker |
+
 Full keybinding reference in [`docs/tui-keys.md`](docs/tui-keys.md).
 
 ## Architecture & development
