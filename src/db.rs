@@ -606,6 +606,59 @@ pub fn list_objects(c: &Conn, password: &str) -> Result<Vec<Obj>> {
         .collect())
 }
 
+/// Compact `table(col, col, …)` listing (one line per table) to give an agent schema context.
+pub fn schema_text(c: &Conn, password: &str) -> Result<String> {
+    let sql = match c.kind {
+        Kind::Postgres => {
+            "select table_schema || '.' || table_name, string_agg(column_name, ', ' order by ordinal_position) \
+             from information_schema.columns where table_schema not in ('pg_catalog','information_schema') \
+             group by 1 order by 1"
+        }
+        Kind::Mysql => {
+            "select table_name, group_concat(column_name order by ordinal_position separator ', ') \
+             from information_schema.columns where table_schema = database() group by table_name order by 1"
+        }
+    };
+    let t = run(c, password, sql, &Running::default())?;
+    let mut out = String::new();
+    for r in t.rows.iter().filter(|r| r.len() >= 2) {
+        let line = format!("{}({})\n", r[0], r[1]);
+        if out.len() + line.len() > 20_000 {
+            out.push_str("…\n");
+            break;
+        }
+        out.push_str(&line);
+    }
+    Ok(out)
+}
+
+/// Last fenced code block of an agent reply, preferring ```sql blocks.
+pub fn extract_sql(text: &str) -> Option<String> {
+    let mut blocks: Vec<(bool, String)> = vec![];
+    let mut cur: Option<(bool, String)> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        match (&mut cur, t.strip_prefix("```")) {
+            (None, Some(lang)) => {
+                cur = Some((lang.trim().eq_ignore_ascii_case("sql"), String::new()))
+            }
+            (Some(_), Some(_)) => blocks.extend(cur.take()),
+            (Some((_, body)), None) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let pick = blocks
+        .iter()
+        .rev()
+        .find(|b| b.0)
+        .or_else(|| blocks.last())?;
+    let sql = pick.1.trim();
+    (!sql.is_empty()).then(|| sql.to_string())
+}
+
 /// True for statements that cannot modify data (guard for prod).
 pub fn is_read_only(sql: &str) -> bool {
     sql.split(';').filter(|s| !s.trim().is_empty()).all(|s| {
@@ -659,6 +712,20 @@ mod tests {
         assert!(!is_read_only("select 1; delete from t"));
         assert!(!is_read_only("with x as (select 1) delete from t"));
         assert!(!is_read_only("update t set a=1"));
+    }
+
+    #[test]
+    fn extracts_last_sql_block() {
+        let t = "intro\n```sql\nselect 1;\n```\nmore\n```sql\nselect *\nfrom brand\nwhere name like 'AR%';\n```\n";
+        assert_eq!(
+            extract_sql(t).as_deref(),
+            Some("select *\nfrom brand\nwhere name like 'AR%';")
+        );
+        assert_eq!(
+            extract_sql("```\nselect 2\n```").as_deref(),
+            Some("select 2")
+        );
+        assert_eq!(extract_sql("no code"), None);
     }
 
     #[test]

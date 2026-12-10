@@ -30,7 +30,7 @@ enum Focus {
 }
 
 enum Reply {
-    Ready(Result<Vec<Obj>, String>),
+    Ready(Result<(Vec<Obj>, String), String>),
     Query(Result<Table, String>),
 }
 
@@ -139,6 +139,9 @@ pub(super) struct Panel {
     msg: Option<(bool, String)>,
     running: db::Running,
     cancelled: bool,
+    /// Question waiting for the connection (`/db <question>`).
+    ask: Option<String>,
+    ask_ready: Option<(String, String)>,
     tick: u64,
     copied: Option<std::time::Instant>,
 }
@@ -149,6 +152,20 @@ fn env_color(e: Env) -> Color {
         Env::Test => c_attention(),
         Env::Prod => c_error(),
     }
+}
+
+fn prompt_for(c: &Conn, question: &str, schema: &str) -> (String, String) {
+    let engine = match c.kind {
+        Kind::Postgres => "PostgreSQL",
+        Kind::Mysql => "MySQL",
+    };
+    let full = format!(
+        "Database request ({engine}, {} environment). Tables and columns:\n{schema}\n\
+         Write ONE read-only SQL query for the request below. Reply with only a single ```sql fenced block, no tools, no explanation.\n\
+         Request: {question}",
+        c.env.label()
+    );
+    (format!("/db {question}"), full)
 }
 
 fn pad(s: &str, w: usize) -> String {
@@ -183,6 +200,8 @@ impl Panel {
             msg,
             running: db::Running::default(),
             cancelled: false,
+            ask: None,
+            ask_ready: None,
             tick: 0,
             copied: None,
         }
@@ -206,6 +225,50 @@ impl Panel {
         }
     }
 
+    /// `/db <question>`: connects the first dev connection and queues the question for the agent.
+    pub(super) fn ask(&mut self, question: String) -> Result<(), String> {
+        let Some(i) = self.conns.iter().position(|c| c.env == Env::Dev) else {
+            return Err(tr(
+                "no hay ninguna conexión dev configurada",
+                "no dev connection configured",
+            )
+            .into());
+        };
+        self.sel = i;
+        self.focus = Focus::Nav;
+        self.ask = Some(question);
+        self.connect();
+        if self.rx.is_none() {
+            self.ask = None;
+            return Err(self.msg.as_ref().map_or_else(String::new, |m| m.1.clone()));
+        }
+        Ok(())
+    }
+
+    /// Advances background work and returns the (shown, full) prompt once the connection is ready.
+    pub(super) fn tick(&mut self) -> Option<(String, String)> {
+        self.poll();
+        self.ask_ready.take()
+    }
+
+    /// Puts the agent's SQL in the console; runs it when it only reads.
+    pub(super) fn suggest(&mut self, sql: &str) {
+        self.editor = Editor::default();
+        self.editor.insert_str(sql);
+        self.focus = Focus::Console;
+        if db::is_read_only(sql) {
+            self.run(sql.to_string());
+        } else {
+            self.note(
+                true,
+                tr(
+                    "la consulta modifica datos: revísala y pulsa Enter",
+                    "query writes data: review it and press Enter",
+                ),
+            );
+        }
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -215,6 +278,10 @@ impl Panel {
             .as_ref()
             .or(self.pending.as_ref())
             .map(|s| &s.conn)
+    }
+
+    pub(super) fn note_error(&mut self, m: &str) {
+        self.note(true, m);
     }
 
     fn note(&mut self, err: bool, m: impl Into<String>) {
@@ -227,9 +294,12 @@ impl Panel {
         self.rx = None;
         let cancelled = std::mem::take(&mut self.cancelled);
         match reply {
-            Reply::Ready(Ok(objs)) => {
+            Reply::Ready(Ok((objs, schema))) => {
                 if let Some(mut s) = self.pending.take() {
                     s.objs = objs;
+                    if let Some(q) = self.ask.take() {
+                        self.ask_ready = Some(prompt_for(&s.conn, &q, &schema));
+                    }
                     self.note(false, format!("connected · {} objects", s.objs.len()));
                     self.session = Some(s);
                     self.obj_sel = 0;
@@ -238,6 +308,7 @@ impl Panel {
             }
             Reply::Ready(Err(e)) => {
                 self.pending = None;
+                self.ask = None;
                 self.note(true, e);
             }
             Reply::Query(Err(_)) if cancelled => {
@@ -293,6 +364,7 @@ impl Panel {
                 Err(e) => return self.note(true, format!("{e:#}")),
             }
         };
+        let want_schema = self.ask.is_some();
         let (tx, rx) = channel();
         let (c, pw, tn) = (conn.clone(), password.clone(), tunnel.clone());
         std::thread::spawn(move || {
@@ -307,7 +379,13 @@ impl Panel {
                     }
                     None => {}
                 }
-                db::list_objects(&c, &pw)
+                let objs = db::list_objects(&c, &pw)?;
+                let schema = if want_schema {
+                    db::schema_text(&c, &pw).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                Ok((objs, schema))
             })()
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Reply::Ready(res));
@@ -404,7 +482,9 @@ impl Panel {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(Reply::Ready(
-                db::list_objects(&c, &pw).map_err(|e| format!("{e:#}")),
+                db::list_objects(&c, &pw)
+                    .map(|o| (o, String::new()))
+                    .map_err(|e| format!("{e:#}")),
             ));
         });
         self.rx = Some(rx);

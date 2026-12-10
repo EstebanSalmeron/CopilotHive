@@ -195,6 +195,8 @@ struct Tab {
     /// Read-only code browser shown in place of the sidebar.
     code: Option<code::Browser>,
     db: Option<dbpanel::Panel>,
+    /// A `/db <question>` prompt is in flight; its SQL reply goes to the DB console.
+    db_wait: bool,
 }
 
 impl Drop for Tab {
@@ -278,6 +280,7 @@ impl Tab {
             pending: None,
             code: None,
             db: None,
+            db_wait: false,
         }
     }
 
@@ -418,6 +421,17 @@ impl Tab {
                 .into(),
             ));
         }
+    }
+
+    /// Sends `full` to the agent but shows only `shown` in the transcript.
+    fn send_hidden(&mut self, shown: String, full: String) -> bool {
+        if self.prompts.send((full, vec![])).is_err() {
+            return false;
+        }
+        self.push(Item::User(shown));
+        self.busy = true;
+        self.scroll.off = 0;
+        true
     }
 
     fn needs_attention(&self) -> bool {
@@ -622,6 +636,19 @@ impl App {
                 self.record_month(s, n);
             }
             Msg::Done(reason) => {
+                if std::mem::take(&mut t.db_wait)
+                    && reason != "cancelled"
+                    && let Some(d) = &mut t.db
+                {
+                    let sql = t.items.iter().rev().find_map(|i| match i {
+                        Item::Agent(a) => crate::db::extract_sql(a),
+                        _ => None,
+                    });
+                    match sql {
+                        Some(sql) => d.suggest(&sql),
+                        None => d.note_error("the agent did not return a SQL block"),
+                    }
+                }
                 t.busy = false;
                 t.perm = None;
                 t.elicit = None;
@@ -1368,6 +1395,12 @@ impl App {
                     t.editor.insert('\n')
                 }
                 KeyCode::Enter => match t.editor.text.trim() {
+                    q if q.starts_with("/db ") => {
+                        let q = q[4..].trim().to_string();
+                        t.editor.take();
+                        t.typing = false;
+                        self.ask_db(q);
+                    }
                     "/db" => {
                         t.editor.take();
                         t.typing = false;
@@ -1684,6 +1717,36 @@ impl App {
             }
         }
         out
+    }
+
+    /// `/db <question>`: opens the console on the first dev connection and has the agent write the SQL.
+    fn ask_db(&mut self, question: String) {
+        if question.is_empty() {
+            return;
+        }
+        if self.tabs[self.current].db.is_none() {
+            self.open_db();
+        } else {
+            self.focus = Pane::Db;
+        }
+        let t = &mut self.tabs[self.current];
+        let Some(d) = &mut t.db else { return };
+        if let Err(e) = d.ask(question) {
+            t.push(Item::Note(format!("/db: {e}")));
+        }
+    }
+
+    /// Hands queued `/db` questions to the agent once their connection is ready.
+    fn poll_db(&mut self) {
+        for t in &mut self.tabs {
+            let Some(d) = &mut t.db else { continue };
+            if let Some((shown, full)) = d.tick()
+                && !t.db_wait
+                && t.send_hidden(shown, full)
+            {
+                t.db_wait = true;
+            }
+        }
     }
 
     /// Toggles the DB console in the right-hand panel (replaces the code browser).
@@ -2242,6 +2305,7 @@ async fn event_loop(
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             app.tick += 1;
+            app.poll_db();
             if app.tick.is_multiple_of(10) {
                 dirty |= app.refresh_branches();
             }
