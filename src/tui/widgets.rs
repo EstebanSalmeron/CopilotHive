@@ -1657,6 +1657,7 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("↑↓/jk", tr("navegar", "navigate")),
             ("[]/hl", "panel"),
             ("a", tr("todas/HEAD", "all/HEAD")),
+            ("b", tr("ramas", "branches")),
             ("r", tr("refrescar", "refresh")),
             ("v/Esc", tr("cerrar", "close")),
             ("Tab", tr("proyecto", "project")),

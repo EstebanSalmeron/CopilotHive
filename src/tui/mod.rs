@@ -6,6 +6,7 @@ macro_rules! tr_fmt {
     };
 }
 
+mod branch;
 mod clipboard;
 mod code;
 mod dashboard;
@@ -1202,7 +1203,16 @@ impl App {
             return false;
         }
         if self.git.is_some() {
+            let picking = self.git.as_ref().is_some_and(git::View::picker_open);
             match code {
+                _ if picking => {
+                    let act = self
+                        .git
+                        .as_mut()
+                        .map_or(git::Action::None, |g| g.on_key(code));
+                    self.handle_git_action(act);
+                    return false;
+                }
                 KeyCode::Char('}') => return self.switch_group(1),
                 KeyCode::Char('{') => return self.switch_group(-1),
                 KeyCode::Char('`' | '§') => {
@@ -1644,6 +1654,24 @@ impl App {
                     rt.spawn_blocking(move || {
                         let res = git::load_diff_blocking(&root, &target);
                         let _ = tx.send((0, Msg::Git(git::Loaded::Diff(req, res))));
+                    });
+                }
+            }
+            git::Action::ListBranches { root } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let res = branch::list_blocking(&root);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Branches(res))));
+                    });
+                }
+            }
+            git::Action::Switch { root, name, create } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let res = branch::switch_blocking(&root, &name, create);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Switched(res))));
                     });
                 }
             }
