@@ -10,6 +10,7 @@ mod clipboard;
 mod code;
 mod dashboard;
 mod elicit;
+mod finder;
 mod git;
 mod gitbranch;
 mod history;
@@ -35,8 +36,9 @@ use anyhow::{Context, Result, bail};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+    ModifierKeyCode, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
@@ -523,6 +525,11 @@ pub struct App {
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
     jump: Option<jump::Jump>,
+    finder: Option<finder::Finder>,
+    /// Time of the last bare Shift press, for the double-Shift gesture.
+    last_shift: Option<Instant>,
+    /// Whether the terminal currently reports modifier-only keys (kitty keyboard protocol).
+    kbd_enhanced: bool,
     /// Tab that was current when the (empty) custom group was selected; see `custom_empty`.
     empty_view: Option<usize>,
     /// Number of sessions in sessions.toml, shown on the custom group chip.
@@ -636,6 +643,7 @@ impl App {
 
     fn animating(&self) -> bool {
         self.git.as_ref().is_some_and(git::View::loading)
+            || self.finder.as_ref().is_some_and(finder::Finder::loading)
             || self.tabs[self.current]
                 .code
                 .as_ref()
@@ -657,6 +665,7 @@ impl App {
             || self.mcp.is_some()
             || self.multi.is_some()
             || self.jump.is_some()
+            || self.finder.is_some()
             || self.prompts.is_some()
             || self.tabs[self.current].needs_attention()
     }
@@ -909,6 +918,7 @@ impl App {
             || self.git.is_some()
             || self.history.is_some()
             || self.jump.is_some()
+            || self.finder.is_some()
             || self.multi.is_some()
             || self.custom_empty()
         {
@@ -939,6 +949,19 @@ impl App {
 
     /// Returns true to quit.
     fn on_key(&mut self, k: KeyEvent) -> bool {
+        if let KeyCode::Modifier(ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift) = k.code
+        {
+            let now = Instant::now();
+            let double = self
+                .last_shift
+                .is_some_and(|t| now.duration_since(t) < DOUBLE_SHIFT);
+            self.last_shift = if double { None } else { Some(now) };
+            if double && !self.has_modal() {
+                self.open_finder();
+            }
+            return false;
+        }
+        self.last_shift = None;
         let quit = self.on_key_inner(k);
         self.track_current();
         self.sync_git_tab();
@@ -1029,6 +1052,17 @@ impl App {
                 mcp::Action::Apply => {
                     self.mcp = None;
                     self.restart_current(false);
+                }
+            }
+            return false;
+        }
+        if let Some(fd) = &mut self.finder {
+            match fd.on_key(code) {
+                finder::Action::None => {}
+                finder::Action::Close => self.finder = None,
+                finder::Action::Open(root, path) => {
+                    self.finder = None;
+                    self.show_in_code(root, path);
                 }
             }
             return false;
@@ -1229,6 +1263,10 @@ impl App {
                     return false;
                 }
             }
+        }
+        if ctrl && code == KeyCode::Char('p') {
+            self.open_finder();
+            return false;
         }
         if self.focus == Pane::Code && !t.typing {
             match code {
@@ -1528,6 +1566,50 @@ impl App {
             .chain(&t.extra_dirs)
             .map(PathBuf::from)
             .collect()
+    }
+
+    fn open_finder(&mut self) {
+        let dirs = Self::tab_dirs(&self.tabs[self.current]);
+        self.finder = Some(finder::Finder::new(dirs));
+    }
+
+    /// Shows `path` in the current tab's code browser, rooted at the project `root` it belongs to.
+    fn show_in_code(&mut self, root: PathBuf, path: PathBuf) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let t = &mut self.tabs[self.current];
+        if t.code.as_ref().is_none_or(|c| c.root() != root) {
+            t.code = Some(code::Browser::open(root));
+        }
+        if let Some(c) = &mut t.code {
+            c.show(path);
+        }
+        t.typing = false;
+        self.focus = Pane::Code;
+    }
+
+    /// Modifier-only key events need the kitty keyboard protocol, which would also change how
+    /// text is reported, so it is only on while no text is being typed.
+    fn sync_keyboard(&mut self, supported: bool) {
+        let want = supported && !self.tabs[self.current].typing && !self.has_modal();
+        if want == self.kbd_enhanced {
+            return;
+        }
+        self.kbd_enhanced = want;
+        let _ = if want {
+            execute!(
+                std::io::stdout(),
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+                )
+            )
+        } else {
+            execute!(std::io::stdout(), PopKeyboardEnhancementFlags)
+        };
     }
 
     /// Opens the read-only Git view for the current tab's folder(s).
@@ -1953,6 +2035,9 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         mcp: None,
         multi: None,
         jump: None,
+        finder: None,
+        last_shift: None,
+        kbd_enhanced: false,
         empty_view: None,
         prompts: None,
         month_label: month.label,
@@ -1967,6 +2052,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         fn drop(&mut self) {
             let _ = execute!(
                 std::io::stdout(),
+                PopKeyboardEnhancementFlags,
                 DisableMouseCapture,
                 DisableBracketedPaste
             );
@@ -1978,6 +2064,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(
             std::io::stdout(),
+            PopKeyboardEnhancementFlags,
             DisableMouseCapture,
             DisableBracketedPaste
         );
@@ -1995,6 +2082,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
     r
 }
 
+const DOUBLE_SHIFT: Duration = Duration::from_millis(450);
 const TICK: Duration = Duration::from_millis(100);
 
 /// Redraws only on messages, input, resize, or an animation tick while something is animating.
@@ -2005,7 +2093,9 @@ async fn event_loop(
 ) -> Result<()> {
     let (mut dirty, mut last_tick) = (true, Instant::now());
     let mut title = String::new();
+    let kbd_ok = ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     loop {
+        app.sync_keyboard(kbd_ok);
         if let Some(t) = app.tabs.get_mut(app.current)
             && t.pending.is_some()
         {
@@ -2113,6 +2203,9 @@ mod tests {
             mcp: None,
             multi: None,
             jump: None,
+            finder: None,
+            last_shift: None,
+            kbd_enhanced: false,
             empty_view: None,
             prompts: None,
             month_label: crate::history::current_month().label,
@@ -2555,6 +2648,33 @@ mod tests {
         assert!((a.month_credits() - 2.7).abs() < 1e-9);
         a.on_msg(tid, Msg::Lines(vec![u(&cur_ts, 1_500_000_000)]));
         assert!((a.month_credits() - 3.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn double_shift_and_ctrl_p_open_finder_and_select_opens_code() {
+        let mut t = tab("a");
+        t.cwd = "/tmp".into();
+        let mut a = app(vec![t]);
+        let shift = || key(KeyCode::Modifier(ModifierKeyCode::LeftShift));
+        a.on_key(shift());
+        assert!(a.finder.is_none());
+        a.on_key(key(KeyCode::Char('x')));
+        a.on_key(shift());
+        assert!(a.finder.is_none());
+        a.on_key(shift());
+        assert!(a.finder.is_some());
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.finder.is_none());
+        a.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(a.finder.is_some());
+        a.finder = None;
+        let dir = std::env::temp_dir().join(format!("hive-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.rs"), "fn f() {}\n").unwrap();
+        a.show_in_code(dir.clone(), dir.join("f.rs"));
+        assert_eq!(a.focus, Pane::Code);
+        assert!(a.tabs[0].code.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -296,6 +296,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     if let Some(m) = &app.multi {
         m.draw(f, area);
     }
+    if let Some(fd) = &mut app.finder {
+        fd.draw(f, area);
+    }
     if let Some(j) = &app.jump {
         j.draw(f, area);
     }

@@ -296,6 +296,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             ),
         ),
         (
+            "⇧⇧ / Ctrl+P",
+            tr(
+                "buscar archivo (difuso) en los proyectos de la sesión y abrirlo en el visor de código",
+                "fuzzy-find a file in the session's projects and open it in the code viewer",
+            ),
+        ),
+        (
             "c",
             tr(
                 "código (solo lectura) en lugar del dashboard: clic en un símbolo salta a su definición",

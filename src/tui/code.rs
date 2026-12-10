@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, channel};
 const MAX_FILES: usize = 5000;
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_OPEN_BYTES: u64 = 5 << 20;
-const SKIP_DIRS: [&str; 8] = [
+pub(super) const SKIP_DIRS: [&str; 8] = [
     "target",
     "node_modules",
     "dist",
@@ -346,6 +346,22 @@ impl Browser {
         let d = b.dir.clone();
         b.load_dir(d);
         b
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Shows `path` (inside the root) with its folder listed behind it.
+    pub(super) fn show(&mut self, path: PathBuf) {
+        if let Some(d) = path.parent() {
+            self.load_dir(d.to_path_buf());
+            if let Some(i) = self.entries.iter().position(|e| e.path == path) {
+                self.sel = i;
+            }
+        }
+        self.back.clear();
+        self.open_file(path, 0, None);
     }
 
     pub(super) fn indexing(&self) -> bool {
