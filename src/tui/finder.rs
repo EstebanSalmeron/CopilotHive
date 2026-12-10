@@ -1,4 +1,4 @@
-//! Fuzzy file finder (double Shift / Ctrl+P): searches the files of every folder in the session.
+//! Fuzzy file finder (Ctrl+P): searches the files of every folder in the session.
 use super::code::SKIP_DIRS;
 use super::multi::fuzzy;
 use super::settings::tr;
