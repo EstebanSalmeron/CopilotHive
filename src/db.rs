@@ -2,7 +2,7 @@
 //! `psql`/`mysql` CLI runner. No UI here; see `tui/dbpanel.rs`.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -158,16 +158,31 @@ fn keychain_set(account: &str, password: &str) -> Result<()> {
     if cfg!(test) {
         return Ok(());
     }
-    // `security` only takes the secret as an argument, so it is briefly visible in `ps`.
-    let out = Command::new("security")
-        .args(["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a"])
-        .arg(account)
-        .arg("-w")
-        .arg(password)
-        .output()
+    if password.contains(['\n', '\r']) {
+        bail!("password cannot contain line breaks");
+    }
+    // Interactive mode reads the command from stdin so the secret never shows up in `ps`.
+    let quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+    let line = format!(
+        "add-generic-password -U -s {} -a {} -w {}\n",
+        quote(KEYCHAIN_SERVICE),
+        quote(account),
+        quote(password)
+    );
+    let mut child = Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("could not run `security` (macOS Keychain only)")?;
-    if !out.status.success() {
-        bail!("Keychain: {}", String::from_utf8_lossy(&out.stderr).trim());
+    if let Some(mut i) = child.stdin.take() {
+        i.write_all(line.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() || !err.trim().is_empty() {
+        bail!("Keychain: {}", err.trim());
     }
     Ok(())
 }
