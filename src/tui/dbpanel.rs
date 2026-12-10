@@ -142,6 +142,8 @@ pub(super) struct Panel {
     msg: Option<(bool, String)>,
     running: db::Running,
     cancelled: bool,
+    /// Console text width/height from the last draw (for cursor row moves).
+    console_dim: std::cell::Cell<(usize, usize)>,
     /// Question waiting for the connection (`/db <question>`).
     ask: Option<String>,
     ask_ready: Option<(String, String)>,
@@ -207,6 +209,7 @@ impl Panel {
             msg,
             running: db::Running::default(),
             cancelled: false,
+            console_dim: std::cell::Cell::new((40, 4)),
             ask: None,
             ask_ready: None,
             chooser: None,
@@ -907,6 +910,10 @@ impl Panel {
             KeyCode::Right => e.right(),
             KeyCode::Home => e.home(),
             KeyCode::End => e.end(),
+            KeyCode::Up => self.move_console(-1),
+            KeyCode::Down => self.move_console(1),
+            KeyCode::PageUp => self.move_console(-(self.console_dim.get().1 as isize)),
+            KeyCode::PageDown => self.move_console(self.console_dim.get().1 as isize),
             _ => {}
         }
         Key::Handled
@@ -937,7 +944,14 @@ impl Panel {
         Key::Handled
     }
 
+    fn move_console(&mut self, rows: isize) {
+        self.editor.move_rows(self.console_dim.get().0, rows);
+    }
+
     pub(super) fn scroll(&mut self, delta: isize) {
+        if self.focus == Focus::Console {
+            return self.move_console(delta);
+        }
         let n = self.result.as_ref().map_or(0, |t| t.rows.len());
         let top = self.row_top as isize + delta;
         self.row_top = top.clamp(0, n.saturating_sub(1) as isize) as usize;
@@ -1140,6 +1154,8 @@ impl Panel {
         f.render_widget(b, area);
         let (lines, (cy, cx)) = self.editor.layout(inner.width.saturating_sub(1) as usize);
         let h = inner.height as usize;
+        self.console_dim
+            .set((inner.width.saturating_sub(1) as usize, h.max(1)));
         let top = (cy + 1).saturating_sub(h);
         let shown: Vec<Line> = lines
             .iter()

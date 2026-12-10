@@ -83,20 +83,19 @@ impl Editor {
         self.cursor = start;
     }
 
-    /// Hard-wraps the text to `width` columns: rows plus the cursor's (row, col).
-    pub fn layout(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+    /// Hard-wraps the text to `width` columns: rows plus every cursor position as (byte, row, col).
+    fn walk(&self, width: usize) -> (Vec<String>, Vec<(usize, usize, usize)>) {
         let width = width.max(1);
         let mut rows = vec![String::new()];
-        let (mut col, mut cur) = (0, (0, 0));
+        let mut pos = Vec::with_capacity(self.text.len() + 1);
+        let mut col = 0;
         for (i, c) in self.text.char_indices() {
             let w = c.width().unwrap_or(0);
             if c != '\n' && col + w > width {
                 rows.push(String::new());
                 col = 0;
             }
-            if i == self.cursor {
-                cur = (rows.len() - 1, col);
-            }
+            pos.push((i, rows.len() - 1, col));
             if c == '\n' {
                 rows.push(String::new());
                 col = 0;
@@ -107,14 +106,39 @@ impl Editor {
             }
             col += w;
         }
-        if self.cursor == self.text.len() {
-            if col >= width {
-                rows.push(String::new());
-                col = 0;
-            }
-            cur = (rows.len() - 1, col);
+        if col >= width {
+            rows.push(String::new());
+            col = 0;
         }
+        pos.push((self.text.len(), rows.len() - 1, col));
+        (rows, pos)
+    }
+
+    /// Hard-wraps the text to `width` columns: rows plus the cursor's (row, col).
+    pub fn layout(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        let (rows, pos) = self.walk(width);
+        let cur = pos
+            .iter()
+            .find(|p| p.0 == self.cursor)
+            .map_or((0, 0), |p| (p.1, p.2));
         (rows, cur)
+    }
+
+    /// Moves the cursor `delta` wrapped rows up/down, keeping its column where possible.
+    pub fn move_rows(&mut self, width: usize, delta: isize) {
+        let (rows, pos) = self.walk(width);
+        let Some(&(_, row, col)) = pos.iter().find(|p| p.0 == self.cursor) else {
+            return;
+        };
+        let target = (row as isize + delta).clamp(0, rows.len() as isize - 1) as usize;
+        if let Some(&(idx, ..)) = pos
+            .iter()
+            .filter(|p| p.1 == target && p.2 <= col)
+            .max_by_key(|p| p.2)
+            .or_else(|| pos.iter().rfind(|p| p.1 == target))
+        {
+            self.cursor = idx;
+        }
     }
 }
 
@@ -126,6 +150,22 @@ mod tests {
         let mut e = Editor::default();
         s.chars().for_each(|c| e.insert(c));
         e
+    }
+
+    #[test]
+    fn move_rows_keeps_column_and_clamps() {
+        let mut e = ed("hello\nhi\nworld");
+        e.move_rows(20, -1);
+        assert_eq!(e.layout(20).1, (1, 2));
+        e.move_rows(20, -1);
+        assert_eq!(e.layout(20).1, (0, 2));
+        e.move_rows(20, -5);
+        assert_eq!(e.layout(20).1, (0, 2));
+        e.move_rows(20, 5);
+        assert_eq!(e.layout(20).1, (2, 2));
+        let mut w = ed("abcdefgh");
+        w.move_rows(3, -1);
+        assert_eq!(w.layout(3).1, (1, 2));
     }
 
     #[test]
