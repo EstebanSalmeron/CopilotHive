@@ -1,6 +1,7 @@
 //! Read-only code browser (`c`): folder list plus a viewer whose identifiers jump to their definition on click.
 use super::open::{self, Entry};
 use super::settings::tr;
+use super::syntax::{self, Kind};
 use super::theme::*;
 use super::widgets::{block, trunc};
 use ratatui::Frame;
@@ -71,6 +72,7 @@ type Index = HashMap<String, Vec<Def>>;
 struct Opened {
     path: PathBuf,
     lines: Vec<String>,
+    kinds: Vec<Vec<Kind>>,
     top: usize,
     hl: Option<usize>,
 }
@@ -298,7 +300,13 @@ fn word_at(line: &str, col: usize) -> Option<String> {
     valid_name(&w).then_some(w)
 }
 
-fn highlight(text: &str, width: usize, index: Option<&Index>, base: Style) -> Vec<Span<'static>> {
+fn highlight(
+    text: &str,
+    width: usize,
+    index: Option<&Index>,
+    base: Style,
+    kinds: &[Kind],
+) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().take(width).collect();
     let link = Style::new()
         .fg(c_accent())
@@ -308,14 +316,18 @@ fn highlight(text: &str, width: usize, index: Option<&Index>, base: Style) -> Ve
     while i < chars.len() {
         let word = is_ident(chars[i]);
         let mut j = i;
-        while j < chars.len() && is_ident(chars[j]) == word {
+        let kind = kinds.get(i).copied().unwrap_or(Kind::Plain);
+        while j < chars.len()
+            && is_ident(chars[j]) == word
+            && kinds.get(j).copied().unwrap_or(Kind::Plain) == kind
+        {
             j += 1;
         }
         let seg: String = chars[i..j].iter().collect();
         let style = if word && valid_name(&seg) && index.is_some_and(|x| x.contains_key(&seg)) {
             link.patch(Style::new().bg(base.bg.unwrap_or(c_bg())))
         } else {
-            base
+            kind.style().map_or(base, |k| base.patch(k))
         };
         out.push(Span::styled(seg, style));
         i = j;
@@ -426,10 +438,14 @@ impl Browser {
         };
         match text {
             Ok(t) => {
-                let lines = t.lines().map(|l| l.replace('\t', "    ")).collect();
+                let lines: Vec<String> = t.lines().map(|l| l.replace('\t', "    ")).collect();
+                let kinds = syntax::lang_for(&path)
+                    .map(|lang| syntax::classify(&lines, lang))
+                    .unwrap_or_default();
                 self.file = Some(Opened {
                     path,
                     lines,
+                    kinds,
                     top,
                     hl,
                 });
@@ -733,12 +749,18 @@ impl Browser {
                 let on = file.hl == Some(n);
                 let base = if on {
                     Style::new().fg(c_fg()).bg(c_surface())
-                } else if l.trim_start().starts_with("//") {
+                } else if file.kinds.is_empty() && l.trim_start().starts_with("//") {
                     fg(c_dim())
                 } else {
                     fg(c_fg())
                 };
-                let spans = highlight(l, usize::MAX, self.index.as_ref(), base);
+                let spans = highlight(
+                    l,
+                    usize::MAX,
+                    self.index.as_ref(),
+                    base,
+                    file.kinds.get(n).map_or(&[], |k| k.as_slice()),
+                );
                 let mut rows = split_spans(spans, text_w);
                 if !self.wrap {
                     rows.truncate(1);

@@ -26,6 +26,7 @@ mod open;
 mod prompts;
 mod session;
 mod settings;
+mod syntax;
 mod theme;
 mod tour;
 mod widgets;
