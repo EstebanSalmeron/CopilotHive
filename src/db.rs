@@ -7,6 +7,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -427,7 +428,30 @@ fn command(c: &Conn, password: &str, sql: &str) -> Command {
     }
 }
 
-pub fn run(c: &Conn, password: &str, sql: &str) -> Result<Table> {
+/// Pid of the running client (0 when idle); lets another thread interrupt it.
+pub type Running = Arc<AtomicU32>;
+
+/// Interrupts the client (psql/mysql then cancel the server-side query) and force-kills it if it lingers.
+pub fn cancel(running: &Running) {
+    let pid = running.load(Ordering::SeqCst);
+    if pid == 0 {
+        return;
+    }
+    let _ = Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .output();
+    let running = running.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        if running.load(Ordering::SeqCst) == pid {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .output();
+        }
+    });
+}
+
+pub fn run(c: &Conn, password: &str, sql: &str, running: &Running) -> Result<Table> {
     let mut child = command(c, password, sql)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -437,6 +461,7 @@ pub fn run(c: &Conn, password: &str, sql: &str) -> Result<Table> {
             Kind::Postgres => "`psql` not found: brew install libpq (it is keg-only; Hive also looks in /opt/homebrew/opt/libpq/bin)",
             Kind::Mysql => "`mysql` not found: brew install mysql-client (Hive also looks in /opt/homebrew/opt/mysql-client/bin)",
         })?;
+    running.store(child.id(), Ordering::SeqCst);
     let mut err = child.stderr.take();
     let err_thread = std::thread::spawn(move || {
         let mut s = String::new();
@@ -453,7 +478,9 @@ pub fn run(c: &Conn, password: &str, sql: &str) -> Result<Table> {
             let _ = child.kill();
         }
     }
-    let status = child.wait()?;
+    let status = child.wait();
+    running.store(0, Ordering::SeqCst);
+    let status = status?;
     let err = err_thread.join().unwrap_or_default();
     let capped = raw.len() as u64 >= MAX_OUTPUT;
     if !status.success() && !capped {
@@ -567,7 +594,7 @@ pub fn list_objects(c: &Conn, password: &str) -> Result<Vec<Obj>> {
              from information_schema.tables where table_schema = database() order by 2"
         }
     };
-    let t = run(c, password, sql)?;
+    let t = run(c, password, sql, &Running::default())?;
     Ok(t.rows
         .into_iter()
         .filter(|r| r.len() >= 3)

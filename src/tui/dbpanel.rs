@@ -137,6 +137,8 @@ pub(super) struct Panel {
     confirm_sql: Option<String>,
     del_armed: bool,
     msg: Option<(bool, String)>,
+    running: db::Running,
+    cancelled: bool,
     tick: u64,
     copied: Option<std::time::Instant>,
 }
@@ -179,6 +181,8 @@ impl Panel {
             confirm_sql: None,
             del_armed: false,
             msg,
+            running: db::Running::default(),
+            cancelled: false,
             tick: 0,
             copied: None,
         }
@@ -221,6 +225,7 @@ impl Panel {
         let Some(rx) = &self.rx else { return };
         let Ok(reply) = rx.try_recv() else { return };
         self.rx = None;
+        let cancelled = std::mem::take(&mut self.cancelled);
         match reply {
             Reply::Ready(Ok(objs)) => {
                 if let Some(mut s) = self.pending.take() {
@@ -234,6 +239,9 @@ impl Panel {
             Reply::Ready(Err(e)) => {
                 self.pending = None;
                 self.note(true, e);
+            }
+            Reply::Query(Err(_)) if cancelled => {
+                self.note(false, tr("cancelado", "cancelled"));
             }
             Reply::Query(Ok(t)) => {
                 let n = t.rows.len();
@@ -314,6 +322,21 @@ impl Panel {
         });
     }
 
+    /// Ctrl+C: aborts a connect in progress or a running query.
+    fn cancel(&mut self) {
+        if self.rx.is_none() {
+            return;
+        }
+        if self.pending.is_some() {
+            self.disconnect();
+            self.note(false, tr("cancelado", "cancelled"));
+        } else {
+            self.cancelled = true;
+            db::cancel(&self.running);
+            self.note(false, tr("cancelando…", "cancelling…"));
+        }
+    }
+
     fn disconnect(&mut self) {
         self.session = None;
         self.pending = None;
@@ -337,10 +360,11 @@ impl Panel {
             return;
         }
         let (c, pw) = (s.conn.clone(), s.password.clone());
+        let running = self.running.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(Reply::Query(
-                db::run(&c, &pw, &sql).map_err(|e| format!("{e:#}")),
+                db::run(&c, &pw, &sql, &running).map_err(|e| format!("{e:#}")),
             ));
         });
         self.rx = Some(rx);
@@ -388,6 +412,10 @@ impl Panel {
     }
 
     pub(super) fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Key {
+        if code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL) {
+            self.cancel();
+            return Key::Handled;
+        }
         if self.form.is_some() {
             self.form_key(code);
             return Key::Handled;
@@ -600,6 +628,9 @@ impl Panel {
                 ("Enter", tr("siguiente/guardar", "next/save")),
                 ("Esc", tr("cancelar", "cancel")),
             ];
+        }
+        if self.busy() {
+            return vec![("Ctrl+C", tr("cancelar", "cancel"))];
         }
         match self.focus {
             Focus::Nav => vec![
