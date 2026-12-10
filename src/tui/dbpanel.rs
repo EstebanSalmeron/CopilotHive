@@ -593,7 +593,13 @@ impl Panel {
             KeyCode::PageUp => self.scroll(-10),
             KeyCode::Home | KeyCode::Char('g') => self.edge(true),
             KeyCode::End | KeyCode::Char('G') => self.edge(false),
-            KeyCode::Right | KeyCode::Char('l') => self.col_off += 1,
+            KeyCode::Right | KeyCode::Char('l') => {
+                let last = self
+                    .result
+                    .as_ref()
+                    .map_or(0, |t| t.cols.len().saturating_sub(1));
+                self.col_off = (self.col_off + 1).min(last);
+            }
             KeyCode::Left | KeyCode::Char('h') => self.col_off = self.col_off.saturating_sub(1),
             KeyCode::Char('y') => self.copy(),
             KeyCode::Tab => self.focus = Focus::Nav,
