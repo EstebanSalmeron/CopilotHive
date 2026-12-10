@@ -2757,6 +2757,23 @@ mod tests {
     }
 
     #[test]
+    fn tab_moves_between_elicit_fields() {
+        let mut a = app(vec![tab("a"), tab("b")]);
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.on_msg(
+            0,
+            Msg::Elicit(Elicit {
+                params: serde_json::json!({"message":"Q","requestedSchema":{"type":"object","properties":{
+                    "a":{"type":"string","enum":["X","Y"]},"b":{"type":"string"}}}}),
+                reply,
+            }),
+        );
+        a.on_key(key(KeyCode::Tab));
+        assert_eq!(a.current, 0);
+        assert_eq!(a.tabs[0].elicit.as_ref().map(|e| e.focus_idx()), Some(1));
+    }
+
+    #[test]
     fn month_usage_merges_live_without_double_counting_and_survives_close() {
         let mut a = app(vec![tab("a"), tab("b")]);
         assert!(!a.month_loaded);

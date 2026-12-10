@@ -84,6 +84,11 @@ impl Prompt {
     }
 
     /// Several fields: Tab/Shift+Tab move between them instead of switching project tabs.
+    #[cfg(test)]
+    pub(super) fn focus_idx(&self) -> usize {
+        self.focus
+    }
+
     pub(super) fn is_form(&self) -> bool {
         self.fields.len() > 1
     }
@@ -253,9 +258,11 @@ impl Prompt {
         lines.push(Line::default());
 
         let mut cursor_rel: Option<(usize, usize)> = None;
+        let mut active_span = (0, 0);
         let show_labels = self.fields.len() > 1;
         for (fi, field) in self.fields.iter().enumerate() {
             let active = fi == self.focus;
+            let field_start = lines.len();
             if show_labels {
                 let st = if active {
                     bold(c_accent())
@@ -314,6 +321,9 @@ impl Prompt {
                     }
                 }
             }
+            if active {
+                active_span = (field_start, lines.len());
+            }
             lines.push(Line::default());
         }
 
@@ -357,9 +367,12 @@ impl Prompt {
             r.width.saturating_sub(4),
             r.height.saturating_sub(2),
         );
+        // Keep the focused field on screen when the form is taller than the terminal.
+        let visible = inner.height as usize;
+        let off = active_span.1.saturating_sub(visible).min(active_span.0);
         f.render_widget(Clear, r);
         f.render_widget(
-            Paragraph::new(lines).block(
+            Paragraph::new(lines).scroll((off as u16, 0)).block(
                 block(
                     Line::styled(
                         tr_fmt!(" ? Pregunta · {} ", " ? Question · {} ", tab_name),
@@ -372,7 +385,7 @@ impl Prompt {
             r,
         );
         cursor_rel.and_then(|(row, col)| {
-            let row = u16::try_from(row).ok()?;
+            let row = u16::try_from(row.checked_sub(off)?).ok()?;
             let col = u16::try_from(col).ok()?;
             (row < inner.height).then_some((inner.x + col, inner.y + row))
         })
@@ -471,6 +484,31 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn tall_form_scrolls_to_the_focused_field() {
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        let mut p = Prompt::new(crate::acp::Elicit {
+            params: json!({"message":"Setup","requestedSchema":{"type":"object","properties":{
+                "a":{"title":"FIRST","type":"string","enum":["A1","A2","A3","A4"]},
+                "b":{"title":"SECOND","type":"string","enum":["B1","B2","B3","B4"]},
+                "c":{"title":"THIRD","type":"string","enum":["C1","C2","C3","C4"]}}}}),
+            reply,
+        });
+        let shown = |p: &Prompt| {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+            term.draw(|f| {
+                p.draw("t", f, f.area(), 0, 0);
+            })
+            .unwrap();
+            format!("{}", term.backend())
+        };
+        p.on_key(key(KeyCode::Tab));
+        p.on_key(key(KeyCode::Tab));
+        let out = shown(&p);
+        assert!(out.contains("THIRD") && out.contains("C4"), "{out}");
     }
 
     #[test]
