@@ -1,0 +1,585 @@
+//! Database adapter: saved connections, Keychain passwords, port-forward tunnels and a
+//! `psql`/`mysql` CLI runner. No UI here; see `tui/dbpanel.rs`.
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const KEYCHAIN_SERVICE: &str = "copilot-hive-db";
+const MAX_OUTPUT: u64 = 8 << 20;
+pub const MAX_ROWS: usize = 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Env {
+    Dev,
+    Test,
+    Prod,
+}
+
+impl Env {
+    pub const ALL: [Env; 3] = [Env::Dev, Env::Test, Env::Prod];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Env::Dev => "dev",
+            Env::Test => "test",
+            Env::Prod => "prod",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Postgres,
+    Mysql,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Postgres, Kind::Mysql];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Postgres => "postgres",
+            Kind::Mysql => "mysql",
+        }
+    }
+}
+
+/// One database in one environment. The password lives in the macOS Keychain, never here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Conn {
+    pub name: String,
+    pub env: Env,
+    pub kind: Kind,
+    pub db_name: String,
+    pub db_user: String,
+    pub port: u16,
+    /// Shell command that opens the tunnel to `localhost:<port>` (e.g. `d1`); empty = already reachable.
+    #[serde(default)]
+    pub forward: String,
+}
+
+impl Conn {
+    pub fn account(&self, project: &str) -> String {
+        format!("{project}/{}/{}", self.name, self.env.label())
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Store {
+    #[serde(default)]
+    connections: Vec<Saved>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Saved {
+    project: String,
+    #[serde(flatten)]
+    conn: Conn,
+}
+
+fn store_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".config/copilot-hive/databases.toml"))
+}
+
+fn read_store(path: &Path) -> Result<Store> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => toml::from_str(&t).context("invalid databases.toml"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write_store(path: &Path, s: &Store) -> Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, toml::to_string_pretty(s)?)?;
+    Ok(())
+}
+
+pub fn load(project: &str) -> Result<Vec<Conn>> {
+    let Some(p) = store_path() else {
+        return Ok(vec![]);
+    };
+    let mut v: Vec<Conn> = read_store(&p)?
+        .connections
+        .into_iter()
+        .filter(|s| s.project == project)
+        .map(|s| s.conn)
+        .collect();
+    v.sort_by(|a, b| (&a.name, a.env as u8).cmp(&(&b.name, b.env as u8)));
+    Ok(v)
+}
+
+fn same(a: &Conn, b: &Conn) -> bool {
+    a.name == b.name && a.env == b.env
+}
+
+/// Saves the connection (replacing one with the same name+env) and its password.
+pub fn save(project: &str, conn: &Conn, password: &str) -> Result<()> {
+    keychain_set(&conn.account(project), password)?;
+    let Some(p) = store_path() else {
+        return Ok(());
+    };
+    let mut s = read_store(&p)?;
+    s.connections
+        .retain(|x| !(x.project == project && same(&x.conn, conn)));
+    s.connections.push(Saved {
+        project: project.into(),
+        conn: conn.clone(),
+    });
+    write_store(&p, &s)
+}
+
+pub fn remove(project: &str, conn: &Conn) -> Result<()> {
+    keychain_delete(&conn.account(project));
+    let Some(p) = store_path() else {
+        return Ok(());
+    };
+    let mut s = read_store(&p)?;
+    s.connections
+        .retain(|x| !(x.project == project && same(&x.conn, conn)));
+    write_store(&p, &s)
+}
+
+fn keychain_set(account: &str, password: &str) -> Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    // `security` only takes the secret as an argument, so it is briefly visible in `ps`.
+    let out = Command::new("security")
+        .args(["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a"])
+        .arg(account)
+        .arg("-w")
+        .arg(password)
+        .output()
+        .context("could not run `security` (macOS Keychain only)")?;
+    if !out.status.success() {
+        bail!("Keychain: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+pub fn keychain_get(account: &str) -> Result<String> {
+    let out = Command::new("security")
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a"])
+        .arg(account)
+        .arg("-w")
+        .output()
+        .context("could not run `security` (macOS Keychain only)")?;
+    if !out.status.success() {
+        bail!("no password in Keychain for {account}");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+fn keychain_delete(account: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = Command::new("security")
+        .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a"])
+        .arg(account)
+        .output();
+}
+
+pub fn port_open(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+}
+
+/// A running port-forward script, in its own process group so it can be interrupted as a whole.
+#[derive(Clone)]
+pub struct Tunnel {
+    child: Arc<Mutex<Child>>,
+    err: Arc<Mutex<String>>,
+}
+
+impl Tunnel {
+    pub fn start(cmd: &str) -> Result<Tunnel> {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let mut child = Command::new(shell)
+            .args(["-ic", cmd])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .context("could not start the forward command")?;
+        let err = Arc::new(Mutex::new(String::new()));
+        if let Some(mut e) = child.stderr.take() {
+            let sink = err.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = e.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(mut s) = sink.lock() {
+                        s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        let cut = s.floor_char_boundary(s.len().saturating_sub(2000));
+                        s.drain(..cut);
+                    }
+                }
+            });
+        }
+        Ok(Tunnel {
+            child: Arc::new(Mutex::new(child)),
+            err,
+        })
+    }
+
+    /// Waits until `port` accepts connections; fails if the script exits first or on timeout.
+    pub fn wait_ready(&self, port: u16, timeout: Duration) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            if port_open(port) {
+                return Ok(());
+            }
+            let exited = self
+                .child
+                .lock()
+                .ok()
+                .and_then(|mut c| c.try_wait().ok().flatten());
+            if let Some(st) = exited {
+                let e = self
+                    .err
+                    .lock()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                bail!(
+                    "forward command exited ({st}){}",
+                    if e.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {e}")
+                    }
+                );
+            }
+            if start.elapsed() > timeout {
+                bail!("timed out waiting for port {port}");
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// Interrupts the script (its trap cleans up) and force-kills it if it lingers.
+    pub fn stop(&self) {
+        let child = self.child.clone();
+        let pid = child.lock().map(|c| c.id()).unwrap_or(0);
+        if pid == 0 {
+            return;
+        }
+        let group = format!("-{pid}");
+        let _ = Command::new("kill").args(["-INT", "--", &group]).output();
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                if child
+                    .lock()
+                    .is_ok_and(|mut c| c.try_wait().ok().flatten().is_some())
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = Command::new("kill").args(["-KILL", "--", &group]).output();
+            if let Ok(mut c) = child.lock() {
+                let _ = c.wait();
+            }
+        });
+    }
+}
+
+/// An open connection; dropping it interrupts the tunnel it started.
+pub struct Session {
+    pub conn: Conn,
+    pub password: String,
+    pub tunnel: Option<Tunnel>,
+    pub objs: Vec<Obj>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(t) = &self.tunnel {
+            t.stop();
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Table {
+    pub cols: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub truncated: bool,
+}
+
+fn command(c: &Conn, password: &str, sql: &str) -> Command {
+    let port = c.port.to_string();
+    match c.kind {
+        Kind::Postgres => {
+            let mut cmd = Command::new("psql");
+            cmd.args(["-X", "-q", "-h", "127.0.0.1", "-p", &port, "-U", &c.db_user])
+                .args([
+                    "-d",
+                    &c.db_name,
+                    "--csv",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-c",
+                    sql,
+                ])
+                .env("PGPASSWORD", password)
+                .env("PGCONNECT_TIMEOUT", "10");
+            cmd
+        }
+        Kind::Mysql => {
+            let mut cmd = Command::new("mysql");
+            cmd.args([
+                "-h",
+                "127.0.0.1",
+                "-P",
+                &port,
+                "--protocol=TCP",
+                "-u",
+                &c.db_user,
+            ])
+            .args([
+                "-D",
+                &c.db_name,
+                "--batch",
+                "--connect-timeout=10",
+                "-e",
+                sql,
+            ])
+            .env("MYSQL_PWD", password);
+            cmd
+        }
+    }
+}
+
+pub fn run(c: &Conn, password: &str, sql: &str) -> Result<Table> {
+    let mut child = command(c, password, sql)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| match c.kind {
+            Kind::Postgres => "could not run `psql` (is it installed and on PATH?)",
+            Kind::Mysql => "could not run `mysql` (is it installed and on PATH?)",
+        })?;
+    let mut err = child.stderr.take();
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(e) = &mut err {
+            let _ = e.take(64 << 10).read_to_string(&mut s);
+        }
+        s
+    });
+    let mut raw = Vec::new();
+    if let Some(o) = child.stdout.take() {
+        let mut limited = o.take(MAX_OUTPUT);
+        limited.read_to_end(&mut raw)?;
+        if raw.len() as u64 >= MAX_OUTPUT {
+            let _ = child.kill();
+        }
+    }
+    let status = child.wait()?;
+    let err = err_thread.join().unwrap_or_default();
+    let capped = raw.len() as u64 >= MAX_OUTPUT;
+    if !status.success() && !capped {
+        bail!("{}", err.trim());
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let mut rows = match c.kind {
+        Kind::Postgres => parse_csv(&text),
+        Kind::Mysql => parse_tsv(&text),
+    };
+    if rows.is_empty() {
+        return Ok(Table::default());
+    }
+    let cols = rows.remove(0);
+    let truncated = capped || rows.len() > MAX_ROWS;
+    rows.truncate(MAX_ROWS);
+    Ok(Table {
+        cols,
+        rows,
+        truncated,
+    })
+}
+
+pub fn parse_csv(s: &str) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut field) = (vec![], vec![], String::new());
+    let (mut quoted, mut any) = (false, false);
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        any = true;
+        match (ch, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => row.push(std::mem::take(&mut field)),
+            ('\r', false) => {}
+            ('\n', false) => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+                any = false;
+            }
+            (c, _) => field.push(c),
+        }
+    }
+    if any {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+pub fn parse_tsv(s: &str) -> Vec<Vec<String>> {
+    s.lines()
+        .map(|l| l.split('\t').map(unescape_mysql).collect())
+        .collect()
+}
+
+fn unescape_mysql(f: &str) -> String {
+    let mut out = String::new();
+    let mut it = f.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('\\') => out.push('\\'),
+            Some(o) => {
+                out.push('\\');
+                out.push(o);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Obj {
+    pub schema: String,
+    pub name: String,
+    pub kind: String,
+}
+
+impl Obj {
+    pub fn select_all(&self, k: Kind) -> String {
+        match k {
+            Kind::Postgres => format!(
+                "select * from \"{}\".\"{}\" limit 100",
+                self.schema, self.name
+            ),
+            Kind::Mysql => format!("select * from `{}` limit 100", self.name),
+        }
+    }
+}
+
+pub fn list_objects(c: &Conn, password: &str) -> Result<Vec<Obj>> {
+    let sql = match c.kind {
+        Kind::Postgres => {
+            "select n.nspname, c.relname, case c.relkind when 'v' then 'view' when 'm' then 'matview' when 'f' then 'foreign' else 'table' end \
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace \
+             where c.relkind in ('r','p','v','m','f') and n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%' \
+             order by 1, 2"
+        }
+        Kind::Mysql => {
+            "select table_schema, table_name, case table_type when 'VIEW' then 'view' else 'table' end \
+             from information_schema.tables where table_schema = database() order by 2"
+        }
+    };
+    let t = run(c, password, sql)?;
+    Ok(t.rows
+        .into_iter()
+        .filter(|r| r.len() >= 3)
+        .map(|r| Obj {
+            schema: r[0].clone(),
+            name: r[1].clone(),
+            kind: r[2].clone(),
+        })
+        .collect())
+}
+
+/// True for statements that cannot modify data (guard for prod).
+pub fn is_read_only(sql: &str) -> bool {
+    sql.split(';').filter(|s| !s.trim().is_empty()).all(|s| {
+        let w = s
+            .trim_start()
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(
+            w.as_str(),
+            "select" | "show" | "explain" | "describe" | "desc" | "values" | "table"
+        ) || (w == "with"
+            && !s
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .any(|x| matches!(x, "insert" | "update" | "delete" | "merge")))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_csv_with_quotes_and_newlines() {
+        let r = parse_csv("a,b\n1,\"x,\"\"y\"\"\nz\"\n,\n");
+        assert_eq!(r[0], ["a", "b"]);
+        assert_eq!(r[1], ["1", "x,\"y\"\nz"]);
+        assert_eq!(r[2], ["", ""]);
+        assert_eq!(r.len(), 3);
+    }
+
+    #[test]
+    fn parses_mysql_batch_output() {
+        let r = parse_tsv("id\tnote\n1\ta\\tb\\nc\n");
+        assert_eq!(r[1], ["1", "a\tb\nc"]);
+    }
+
+    #[test]
+    fn read_only_guard() {
+        assert!(is_read_only("select 1; select 2"));
+        assert!(is_read_only("  WITH x AS (select 1) select * from x"));
+        assert!(!is_read_only("select 1; delete from t"));
+        assert!(!is_read_only("with x as (select 1) delete from t"));
+        assert!(!is_read_only("update t set a=1"));
+    }
+
+    #[test]
+    fn connection_account_is_unique_per_env() {
+        let c = Conn {
+            name: "style".into(),
+            env: Env::Prod,
+            kind: Kind::Postgres,
+            db_name: "d".into(),
+            db_user: "u".into(),
+            port: 5433,
+            forward: String::new(),
+        };
+        assert_eq!(c.account("proj"), "proj/style/prod");
+    }
+}

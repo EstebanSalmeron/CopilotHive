@@ -132,7 +132,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         .count();
     let (dash, help) = (app.dash, app.help);
     let modal_open = app.has_modal();
-    let code_open = app.git.is_none() && dash != Dash::Full && app.tabs[app.current].code.is_some();
+    let code_open = app.git.is_none()
+        && dash != Dash::Full
+        && (app.tabs[app.current].code.is_some() || app.tabs[app.current].db.is_some());
     let wide = area.width >= SIDEBAR_MIN_TOTAL;
     let side_lines = (dash == Dash::Side && wide && !code_open).then(|| {
         let w = SIDEBAR_W as usize - 2;
@@ -192,7 +194,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             app.panes.push((Pane::Transcript, main));
         }
         if let Some(r) = code_area {
-            app.panes.push((Pane::Code, r));
+            let db_open = app.tabs[app.current].db.is_some();
+            app.panes
+                .push((if db_open { Pane::Db } else { Pane::Code }, r));
         }
         let side_parts = side.map(|s| {
             let (l, sub, m) = side_lines.unwrap_or_default();
@@ -224,6 +228,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         }
         if let (Some(r), Some(c)) = (code_area, &mut app.tabs[app.current].code) {
             c.draw(f, r, active && focus == Pane::Code);
+        }
+        if let (Some(r), Some(d)) = (code_area, &mut app.tabs[app.current].db) {
+            d.draw(f, r, active && focus == Pane::Db);
         }
         if let Some((l, sub, m, top, mid, bottom, hs, hm)) = side_parts {
             let t = &mut app.tabs[app.current];
@@ -1663,6 +1670,8 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("Tab", tr("proyecto", "project")),
             ("?", tr("ayuda", "help")),
         ])
+    } else if let (Pane::Db, Some(d), false) = (app.focus, &t.db, t.typing) {
+        hints(&d.hints())
     } else if app.focus == Pane::Code && t.code.is_some() && !t.typing {
         hints(&[
             (

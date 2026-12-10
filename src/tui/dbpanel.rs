@@ -1,0 +1,888 @@
+//! Right-hand DB console (`D` / `/db`): connections + objects on the left, SQL console and results on the right.
+use super::input::Editor;
+use super::settings::tr;
+use super::theme::*;
+use super::widgets::{block, trunc};
+use crate::db::{self, Conn, Env, Kind, Obj, Session, Table};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Color;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+use unicode_width::UnicodeWidthStr;
+
+pub(super) enum Key {
+    Handled,
+    Blur,
+    Close,
+    Unhandled,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    Nav,
+    Console,
+    Results,
+}
+
+enum Reply {
+    Ready(Result<Vec<Obj>, String>),
+    Query(Result<Table, String>),
+}
+
+struct Field {
+    label: &'static str,
+    value: String,
+    secret: bool,
+}
+
+struct Form {
+    env: usize,
+    kind: usize,
+    fields: Vec<Field>,
+    idx: usize,
+}
+
+const CHOICE_FIELDS: usize = 2;
+
+impl Form {
+    fn new() -> Form {
+        let f = |label, value: &str, secret| Field {
+            label,
+            value: value.into(),
+            secret,
+        };
+        Form {
+            env: 0,
+            kind: 0,
+            fields: vec![
+                f("environment", "", false),
+                f("engine", "", false),
+                f("name", "", false),
+                f("db_name", "", false),
+                f("db_user", "", false),
+                f("db_password", "", true),
+                f("port", "5433", false),
+                f("forward cmd", "", false),
+            ],
+            idx: 0,
+        }
+    }
+
+    fn value(&self, i: usize) -> &str {
+        self.fields[i].value.trim()
+    }
+
+    fn build(&self) -> Result<(Conn, String), String> {
+        let port: u16 = self.value(6).parse().map_err(|_| "port must be a number")?;
+        if self.value(3).is_empty() || self.value(4).is_empty() || self.fields[5].value.is_empty() {
+            return Err("db_name, db_user and db_password are required".into());
+        }
+        let name = if self.value(2).is_empty() {
+            self.value(3)
+        } else {
+            self.value(2)
+        };
+        let conn = Conn {
+            name: name.into(),
+            env: Env::ALL[self.env],
+            kind: Kind::ALL[self.kind],
+            db_name: self.value(3).into(),
+            db_user: self.value(4).into(),
+            port,
+            forward: self.value(7).into(),
+        };
+        Ok((conn, self.fields[5].value.clone()))
+    }
+}
+
+pub(super) struct Panel {
+    project: String,
+    conns: Vec<Conn>,
+    sel: usize,
+    obj_sel: usize,
+    session: Option<Session>,
+    pending: Option<Session>,
+    rx: Option<Receiver<Reply>>,
+    focus: Focus,
+    editor: Editor,
+    result: Option<Table>,
+    row_top: usize,
+    col_off: usize,
+    form: Option<Form>,
+    confirm_sql: Option<String>,
+    del_armed: bool,
+    msg: Option<(bool, String)>,
+    tick: u64,
+}
+
+fn env_color(e: Env) -> Color {
+    match e {
+        Env::Dev => c_ok(),
+        Env::Test => c_attention(),
+        Env::Prod => c_error(),
+    }
+}
+
+fn pad(s: &str, w: usize) -> String {
+    let t = trunc(s, w);
+    let fill = w.saturating_sub(t.width());
+    format!("{t}{}", " ".repeat(fill))
+}
+
+impl Panel {
+    pub(super) fn open(project: &str) -> Panel {
+        let (conns, msg) = match db::load(project) {
+            Ok(c) => (c, None),
+            Err(e) => (vec![], Some((true, format!("{e:#}")))),
+        };
+        Panel {
+            project: project.into(),
+            form: conns.is_empty().then(Form::new),
+            conns,
+            sel: 0,
+            obj_sel: 0,
+            session: None,
+            pending: None,
+            rx: None,
+            focus: Focus::Nav,
+            editor: Editor::default(),
+            result: None,
+            row_top: 0,
+            col_off: 0,
+            confirm_sql: None,
+            del_armed: false,
+            msg,
+            tick: 0,
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    fn active(&self) -> Option<&Conn> {
+        self.session
+            .as_ref()
+            .or(self.pending.as_ref())
+            .map(|s| &s.conn)
+    }
+
+    fn note(&mut self, err: bool, m: impl Into<String>) {
+        self.msg = Some((err, m.into()));
+    }
+
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        let Ok(reply) = rx.try_recv() else { return };
+        self.rx = None;
+        match reply {
+            Reply::Ready(Ok(objs)) => {
+                if let Some(mut s) = self.pending.take() {
+                    s.objs = objs;
+                    self.note(false, format!("connected · {} objects", s.objs.len()));
+                    self.session = Some(s);
+                    self.obj_sel = 0;
+                    self.focus = Focus::Console;
+                }
+            }
+            Reply::Ready(Err(e)) => {
+                self.pending = None;
+                self.note(true, e);
+            }
+            Reply::Query(Ok(t)) => {
+                let n = t.rows.len();
+                self.note(
+                    false,
+                    format!(
+                        "{n} row{}{}",
+                        if n == 1 { "" } else { "s" },
+                        if t.truncated { " (truncated)" } else { "" }
+                    ),
+                );
+                self.result = Some(t);
+                self.row_top = 0;
+                self.col_off = 0;
+            }
+            Reply::Query(Err(e)) => {
+                self.result = None;
+                self.note(true, e);
+            }
+        }
+    }
+
+    fn connect(&mut self) {
+        let Some(conn) = self.conns.get(self.sel).cloned() else {
+            return;
+        };
+        if self.rx.is_some() {
+            return;
+        }
+        self.session = None;
+        let password = match db::keychain_get(&conn.account(&self.project)) {
+            Ok(p) => p,
+            Err(e) => return self.note(true, format!("{e:#}")),
+        };
+        let tunnel = if conn.forward.is_empty() {
+            None
+        } else if db::port_open(conn.port) {
+            return self.note(
+                true,
+                format!(
+                    "port {} is already in use (another tunnel?). Stop it so the right {} tunnel can start.",
+                    conn.port,
+                    conn.env.label()
+                ),
+            );
+        } else {
+            match db::Tunnel::start(&conn.forward) {
+                Ok(t) => Some(t),
+                Err(e) => return self.note(true, format!("{e:#}")),
+            }
+        };
+        let (tx, rx) = channel();
+        let (c, pw, tn) = (conn.clone(), password.clone(), tunnel.clone());
+        std::thread::spawn(move || {
+            let res = (|| {
+                match &tn {
+                    Some(t) => t.wait_ready(c.port, Duration::from_secs(45))?,
+                    None if !db::port_open(c.port) => {
+                        anyhow::bail!(
+                            "nothing listens on port {} (no forward command set)",
+                            c.port
+                        )
+                    }
+                    None => {}
+                }
+                db::list_objects(&c, &pw)
+            })()
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Reply::Ready(res));
+        });
+        self.rx = Some(rx);
+        self.note(false, tr("conectando…", "connecting…"));
+        self.pending = Some(Session {
+            conn,
+            password,
+            tunnel,
+            objs: vec![],
+        });
+    }
+
+    fn disconnect(&mut self) {
+        self.session = None;
+        self.pending = None;
+        self.rx = None;
+        self.result = None;
+        self.focus = Focus::Nav;
+        self.note(false, tr("desconectado", "disconnected"));
+    }
+
+    fn run(&mut self, sql: String) {
+        let Some(s) = &self.session else {
+            return self.note(
+                true,
+                tr(
+                    "conéctate primero (Enter en la lista)",
+                    "connect first (Enter on a connection)",
+                ),
+            );
+        };
+        if self.rx.is_some() || sql.trim().is_empty() {
+            return;
+        }
+        let (c, pw) = (s.conn.clone(), s.password.clone());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Reply::Query(
+                db::run(&c, &pw, &sql).map_err(|e| format!("{e:#}")),
+            ));
+        });
+        self.rx = Some(rx);
+        self.note(false, tr("ejecutando…", "running…"));
+    }
+
+    fn submit_console(&mut self) {
+        let sql = self.editor.text.clone();
+        let prod = self.active().is_some_and(|c| c.env == Env::Prod);
+        if prod && !db::is_read_only(&sql) {
+            self.note(
+                true,
+                "PROD · write statement — press y to run, anything else cancels",
+            );
+            self.confirm_sql = Some(sql);
+        } else {
+            self.run(sql);
+        }
+    }
+
+    fn open_object(&mut self) {
+        let Some(s) = &self.session else { return };
+        if let Some(o) = s.objs.get(self.obj_sel) {
+            let sql = o.select_all(s.conn.kind);
+            self.editor = Editor::default();
+            self.editor.insert_str(&sql);
+            self.run(sql);
+        }
+    }
+
+    fn refresh(&mut self) {
+        let Some(s) = &self.session else { return };
+        if self.rx.is_some() {
+            return;
+        }
+        let (c, pw) = (s.conn.clone(), s.password.clone());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Reply::Ready(
+                db::list_objects(&c, &pw).map_err(|e| format!("{e:#}")),
+            ));
+        });
+        self.rx = Some(rx);
+        self.pending = self.session.take();
+    }
+
+    pub(super) fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Key {
+        if self.form.is_some() {
+            self.form_key(code);
+            return Key::Handled;
+        }
+        if let Some(sql) = self.confirm_sql.take() {
+            if code == KeyCode::Char('y') {
+                self.run(sql);
+            } else {
+                self.note(false, tr("cancelado", "cancelled"));
+            }
+            return Key::Handled;
+        }
+        match self.focus {
+            Focus::Nav => self.nav_key(code),
+            Focus::Console => self.console_key(code, mods),
+            Focus::Results => self.results_key(code),
+        }
+    }
+
+    fn form_key(&mut self, code: KeyCode) {
+        let Some(f) = &mut self.form else { return };
+        let last = f.fields.len() - 1;
+        match code {
+            KeyCode::Esc => {
+                self.form = None;
+            }
+            KeyCode::Tab | KeyCode::Down => f.idx = (f.idx + 1) % f.fields.len(),
+            KeyCode::BackTab | KeyCode::Up => f.idx = (f.idx + f.fields.len() - 1) % f.fields.len(),
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if f.idx < CHOICE_FIELDS => {
+                let (cur, n) = if f.idx == 0 {
+                    (&mut f.env, Env::ALL.len())
+                } else {
+                    (&mut f.kind, Kind::ALL.len())
+                };
+                *cur = if code == KeyCode::Left {
+                    (*cur + n - 1) % n
+                } else {
+                    (*cur + 1) % n
+                };
+            }
+            KeyCode::Enter if f.idx < last => f.idx += 1,
+            KeyCode::Enter => match f.build() {
+                Err(e) => self.note(true, e),
+                Ok((conn, pw)) => match db::save(&self.project, &conn, &pw) {
+                    Err(e) => self.note(true, format!("{e:#}")),
+                    Ok(()) => {
+                        self.conns = db::load(&self.project).unwrap_or_default();
+                        self.sel = self.conns.iter().position(|c| *c == conn).unwrap_or(0);
+                        self.form = None;
+                        self.note(
+                            false,
+                            tr(
+                                "guardada (contraseña en el llavero)",
+                                "saved (password in Keychain)",
+                            ),
+                        );
+                    }
+                },
+            },
+            KeyCode::Backspace if f.idx >= CHOICE_FIELDS => {
+                f.fields[f.idx].value.pop();
+            }
+            KeyCode::Char(c) if f.idx >= CHOICE_FIELDS => f.fields[f.idx].value.push(c),
+            _ => {}
+        }
+    }
+
+    fn nav_key(&mut self, code: KeyCode) -> Key {
+        let len = match &self.session {
+            Some(s) => s.objs.len(),
+            None => self.conns.len(),
+        };
+        let cur = if self.session.is_some() {
+            &mut self.obj_sel
+        } else {
+            &mut self.sel
+        };
+        let was_armed = std::mem::take(&mut self.del_armed);
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => *cur = (*cur + 1).min(len.saturating_sub(1)),
+            KeyCode::Up | KeyCode::Char('k') => *cur = cur.saturating_sub(1),
+            KeyCode::PageDown => *cur = (*cur + 10).min(len.saturating_sub(1)),
+            KeyCode::PageUp => *cur = cur.saturating_sub(10),
+            KeyCode::Home => *cur = 0,
+            KeyCode::End => *cur = len.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                if self.session.is_some() {
+                    self.open_object();
+                } else {
+                    self.connect();
+                }
+            }
+            KeyCode::Tab => self.focus = Focus::Console,
+            KeyCode::Char('a') => self.form = Some(Form::new()),
+            KeyCode::Char('x') => self.disconnect(),
+            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('d') if self.session.is_none() && !self.conns.is_empty() => {
+                if was_armed {
+                    let c = self.conns.remove(self.sel);
+                    let m = match db::remove(&self.project, &c) {
+                        Ok(()) => (false, format!("deleted {} [{}]", c.name, c.env.label())),
+                        Err(e) => (true, format!("{e:#}")),
+                    };
+                    self.msg = Some(m);
+                    self.sel = self.sel.min(self.conns.len().saturating_sub(1));
+                } else {
+                    self.del_armed = true;
+                    self.note(
+                        true,
+                        tr(
+                            "pulsa d otra vez para borrar la conexión",
+                            "press d again to delete this connection",
+                        ),
+                    );
+                }
+            }
+            KeyCode::Esc => return Key::Blur,
+            KeyCode::Char('D') | KeyCode::Char('q') => return Key::Close,
+            _ => return Key::Unhandled,
+        }
+        Key::Handled
+    }
+
+    fn console_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Key {
+        let ctrl = mods.contains(KeyModifiers::CONTROL);
+        let e = &mut self.editor;
+        match code {
+            KeyCode::Esc => self.focus = Focus::Nav,
+            KeyCode::Tab => self.focus = Focus::Results,
+            KeyCode::BackTab => self.focus = Focus::Nav,
+            KeyCode::Enter
+                if mods.contains(KeyModifiers::ALT) || mods.contains(KeyModifiers::SHIFT) =>
+            {
+                e.insert('\n')
+            }
+            KeyCode::Enter => self.submit_console(),
+            KeyCode::Char('j') if ctrl => e.insert('\n'),
+            KeyCode::Char('u') if ctrl => e.kill_line(),
+            KeyCode::Char('w') if ctrl => e.kill_word(),
+            KeyCode::Char(c) if !ctrl => e.insert(c),
+            KeyCode::Backspace => e.backspace(),
+            KeyCode::Delete => e.delete(),
+            KeyCode::Left => e.left(),
+            KeyCode::Right => e.right(),
+            KeyCode::Home => e.home(),
+            KeyCode::End => e.end(),
+            _ => {}
+        }
+        Key::Handled
+    }
+
+    fn results_key(&mut self, code: KeyCode) -> Key {
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => self.scroll(1),
+            KeyCode::Up | KeyCode::Char('k') => self.scroll(-1),
+            KeyCode::PageDown => self.scroll(10),
+            KeyCode::PageUp => self.scroll(-10),
+            KeyCode::Home | KeyCode::Char('g') => self.edge(true),
+            KeyCode::End | KeyCode::Char('G') => self.edge(false),
+            KeyCode::Right | KeyCode::Char('l') => self.col_off += 1,
+            KeyCode::Left | KeyCode::Char('h') => self.col_off = self.col_off.saturating_sub(1),
+            KeyCode::Tab => self.focus = Focus::Nav,
+            KeyCode::BackTab => self.focus = Focus::Console,
+            KeyCode::Esc => self.focus = Focus::Console,
+            _ => return Key::Unhandled,
+        }
+        Key::Handled
+    }
+
+    pub(super) fn scroll(&mut self, delta: isize) {
+        let n = self.result.as_ref().map_or(0, |t| t.rows.len());
+        let top = self.row_top as isize + delta;
+        self.row_top = top.clamp(0, n.saturating_sub(1) as isize) as usize;
+    }
+
+    pub(super) fn edge(&mut self, top: bool) {
+        self.row_top = if top {
+            0
+        } else {
+            self.result
+                .as_ref()
+                .map_or(0, |t| t.rows.len().saturating_sub(1))
+        };
+    }
+
+    pub(super) fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.form.is_some() {
+            return vec![
+                ("Tab/↑↓", tr("campo", "field")),
+                ("←→", tr("elegir", "choose")),
+                ("Enter", tr("siguiente/guardar", "next/save")),
+                ("Esc", tr("cancelar", "cancel")),
+            ];
+        }
+        match self.focus {
+            Focus::Nav => vec![
+                ("Enter", tr("conectar/abrir", "connect/open")),
+                ("a", tr("añadir", "add")),
+                ("d d", tr("borrar", "delete")),
+                ("x", tr("desconectar", "disconnect")),
+                ("r", tr("refrescar", "refresh")),
+                ("Tab", tr("consola", "console")),
+                ("Esc", tr("salir", "leave")),
+                ("q", tr("cerrar", "close")),
+            ],
+            Focus::Console => vec![
+                ("Enter", tr("ejecutar", "run")),
+                ("Alt+Enter", tr("nueva línea", "newline")),
+                ("Tab", tr("resultados", "results")),
+                ("Esc", tr("lista", "list")),
+            ],
+            Focus::Results => vec![
+                ("↑↓ PgUp/Dn", tr("filas", "rows")),
+                ("←→", tr("columnas", "columns")),
+                ("Tab", tr("lista", "list")),
+                ("Esc", tr("consola", "console")),
+            ],
+        }
+    }
+
+    pub(super) fn draw(&mut self, f: &mut Frame, area: Rect, focused: bool) {
+        self.poll();
+        self.tick = self.tick.wrapping_add(1);
+        let env = self.active().or(self.conns.get(self.sel)).map(|c| c.env);
+        let color = env.map_or(c_border(), env_color);
+        let mut title = vec![Span::styled(
+            format!(" DB · {} ", self.project),
+            bold(c_fg()),
+        )];
+        if let Some(c) = self.active().or(self.conns.get(self.sel)) {
+            title.push(Span::styled(
+                format!("{} [{}] ", c.name, c.env.label().to_uppercase()),
+                bold(color),
+            ));
+        }
+        let outer = block(Line::from(title), color);
+        let inner = outer.inner(area);
+        f.render_widget(outer, area);
+        if inner.width < 30 || inner.height < 8 {
+            return;
+        }
+        if self.form.is_some() {
+            return self.draw_form(f, inner);
+        }
+        let nav_w = (inner.width / 3).clamp(18, 34);
+        let [nav, right] =
+            Layout::horizontal([Constraint::Length(nav_w), Constraint::Min(10)]).areas(inner);
+        let [console, results] = Layout::vertical([
+            Constraint::Length((inner.height / 3).clamp(4, 9)),
+            Constraint::Min(3),
+        ])
+        .areas(right);
+        self.draw_nav(f, nav, focused && self.focus == Focus::Nav);
+        self.draw_console(f, console, focused && self.focus == Focus::Console);
+        self.draw_results(f, results, focused && self.focus == Focus::Results);
+    }
+
+    fn draw_nav(&self, f: &mut Frame, area: Rect, on: bool) {
+        let b = block(
+            tr(" Conexiones ", " Connections "),
+            if on { c_accent() } else { c_border() },
+        );
+        let inner = b.inner(area);
+        f.render_widget(b, area);
+        let w = inner.width as usize;
+        let h = inner.height as usize;
+        let mut lines = vec![];
+        if let Some(s) = &self.session {
+            lines.push(Line::styled(
+                trunc(&format!("▾ {} [{}]", s.conn.name, s.conn.env.label()), w),
+                bold(env_color(s.conn.env)),
+            ));
+            let rows = h.saturating_sub(1);
+            let top = self.obj_sel.saturating_sub(rows.saturating_sub(1));
+            for (i, o) in s.objs.iter().enumerate().skip(top).take(rows) {
+                let icon = if o.kind == "table" { "▦" } else { "◇" };
+                let label = if s.conn.kind == Kind::Postgres && o.schema != "public" {
+                    format!("{}.{}", o.schema, o.name)
+                } else {
+                    o.name.clone()
+                };
+                let mut st = fg(if o.kind == "table" {
+                    c_fg()
+                } else {
+                    c_purple()
+                });
+                if i == self.obj_sel {
+                    st = st
+                        .bg(c_surface())
+                        .add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                lines.push(Line::styled(trunc(&format!("{icon} {label}"), w), st));
+            }
+        } else {
+            let top = self.sel.saturating_sub(h.saturating_sub(1));
+            for (i, c) in self.conns.iter().enumerate().skip(top).take(h) {
+                let mut st = fg(env_color(c.env));
+                if i == self.sel {
+                    st = st
+                        .bg(c_surface())
+                        .add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                lines.push(Line::styled(
+                    trunc(&format!("● {} [{}]", c.name, c.env.label()), w),
+                    st,
+                ));
+            }
+            if self.conns.is_empty() {
+                lines.push(Line::styled(
+                    tr("a: añadir conexión", "a: add connection"),
+                    fg(c_dim()),
+                ));
+            }
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+    }
+
+    fn draw_console(&self, f: &mut Frame, area: Rect, on: bool) {
+        let b = block(" SQL ", if on { c_accent() } else { c_border() });
+        let inner = b.inner(area);
+        f.render_widget(b, area);
+        let (lines, (cx, cy)) = self.editor.layout(inner.width.saturating_sub(1) as usize);
+        let h = inner.height as usize;
+        let top = (cy + 1).saturating_sub(h);
+        let shown: Vec<Line> = lines
+            .iter()
+            .skip(top)
+            .take(h)
+            .map(|l| Line::styled(l.clone(), fg(c_fg())))
+            .collect();
+        f.render_widget(Paragraph::new(shown), inner);
+        if on {
+            f.set_cursor_position((inner.x + cx as u16, inner.y + (cy - top) as u16));
+        }
+    }
+
+    fn draw_results(&self, f: &mut Frame, area: Rect, on: bool) {
+        let (err, msg) = self.msg.clone().unwrap_or((false, String::new()));
+        let mut t = vec![
+            Span::raw(" "),
+            Span::styled(tr("Resultados", "Results"), bold(c_fg())),
+            Span::raw(" "),
+        ];
+        if !msg.is_empty() {
+            let clean = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+            let shown = trunc(&clean, (area.width as usize).saturating_sub(16));
+            t.push(Span::styled(
+                format!("· {shown} "),
+                fg(if err { c_error() } else { c_dim() }),
+            ));
+        }
+        let b = block(Line::from(t), if on { c_accent() } else { c_border() });
+        let inner = b.inner(area);
+        f.render_widget(b, area);
+        if self.rx.is_some() {
+            f.render_widget(
+                Paragraph::new(format!(
+                    "{} {}",
+                    spinner(self.tick / 2),
+                    tr("trabajando…", "working…")
+                ))
+                .style(fg(c_running())),
+                inner,
+            );
+            return;
+        }
+        let Some(tab) = &self.result else { return };
+        if tab.cols.is_empty() {
+            f.render_widget(Paragraph::new("OK").style(fg(c_ok())), inner);
+            return;
+        }
+        let widths: Vec<usize> = (0..tab.cols.len())
+            .map(|i| {
+                tab.rows
+                    .iter()
+                    .take(200)
+                    .filter_map(|r| r.get(i))
+                    .map(|c| c.width())
+                    .chain([tab.cols[i].width()])
+                    .max()
+                    .unwrap_or(1)
+                    .clamp(1, 40)
+            })
+            .collect();
+        let first = self.col_off.min(tab.cols.len().saturating_sub(1));
+        let w = inner.width as usize;
+        let row_line = |cells: &dyn Fn(usize) -> String, st| {
+            let mut s = String::new();
+            for (i, cw) in widths.iter().enumerate().skip(first) {
+                if s.width() + cw > w && i > first {
+                    break;
+                }
+                s.push_str(&pad(&cells(i), *cw));
+                s.push_str(" │ ");
+            }
+            Line::styled(s, st)
+        };
+        let mut lines = vec![row_line(&|i| tab.cols[i].clone(), bold(c_accent()))];
+        lines.push(Line::styled("─".repeat(w), fg(c_border())));
+        for r in tab
+            .rows
+            .iter()
+            .skip(self.row_top)
+            .take((inner.height as usize).saturating_sub(2))
+        {
+            lines.push(row_line(
+                &|i| {
+                    r.get(i)
+                        .map_or(String::new(), |c| c.replace(['\n', '\r'], " "))
+                },
+                fg(c_fg()),
+            ));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+    }
+
+    fn draw_form(&self, f: &mut Frame, area: Rect) {
+        let Some(form) = &self.form else { return };
+        let mut lines = vec![Line::styled(
+            format!(
+                "{} · {}",
+                tr("Nueva conexión", "New connection"),
+                self.project
+            ),
+            bold(c_accent()),
+        )];
+        lines.push(Line::default());
+        let mut cursor = None;
+        for (i, fl) in form.fields.iter().enumerate() {
+            let on = i == form.idx;
+            let (val, st) = match i {
+                0 => (
+                    format!("‹ {} ›", Env::ALL[form.env].label()),
+                    fg(env_color(Env::ALL[form.env])),
+                ),
+                1 => (format!("‹ {} ›", Kind::ALL[form.kind].label()), fg(c_fg())),
+                _ if fl.secret => ("•".repeat(fl.value.chars().count()), fg(c_fg())),
+                _ => (fl.value.clone(), fg(c_fg())),
+            };
+            let label = format!("{} {:<12} ", if on { "▸" } else { " " }, fl.label);
+            if on && i >= CHOICE_FIELDS {
+                cursor = Some((
+                    area.x + (label.width() + val.width()) as u16,
+                    area.y + lines.len() as u16,
+                ));
+            }
+            lines.push(Line::from(vec![
+                Span::styled(label, if on { bold(c_accent()) } else { fg(c_dim()) }),
+                Span::styled(val, st),
+            ]));
+        }
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            tr(
+                "La contraseña se guarda en el llavero de macOS, no en el archivo de config.",
+                "The password goes to the macOS Keychain, not to the config file.",
+            ),
+            fg(c_dim()),
+        ));
+        if let Some((true, m)) = &self.msg {
+            lines.push(Line::styled(trunc(m, area.width as usize), fg(c_error())));
+        }
+        f.render_widget(Paragraph::new(lines), area);
+        if let Some(c) = cursor {
+            f.set_cursor_position(c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn type_in(p: &mut Panel, text: &str) {
+        for c in text.chars() {
+            p.on_key(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+    }
+
+    #[test]
+    fn form_validates_and_builds_connection() {
+        let mut f = Form::new();
+        assert!(f.build().is_err());
+        f.fields[3].value = "styles".into();
+        f.fields[4].value = "app".into();
+        f.fields[5].value = "secret".into();
+        f.env = 2;
+        f.fields[7].value = "d1".into();
+        let (c, pw) = f.build().unwrap();
+        assert_eq!(
+            (c.name.as_str(), c.env, c.port, pw.as_str()),
+            ("styles", Env::Prod, 5433, "secret")
+        );
+        f.fields[6].value = "x".into();
+        assert!(f.build().is_err());
+    }
+
+    #[test]
+    fn empty_panel_opens_form_and_walks_fields() {
+        let mut p = Panel::open("proj-without-connections");
+        assert!(p.form.is_some());
+        p.on_key(KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(p.form.as_ref().map(|f| f.env), Some(1));
+        p.on_key(KeyCode::Tab, KeyModifiers::NONE);
+        p.on_key(KeyCode::Tab, KeyModifiers::NONE);
+        type_in(&mut p, "db1");
+        assert_eq!(
+            p.form.as_ref().map(|f| f.fields[2].value.as_str()),
+            Some("db1")
+        );
+        p.on_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(p.form.is_none());
+    }
+
+    #[test]
+    fn prod_write_needs_confirmation() {
+        let mut p = Panel::open("x");
+        p.form = None;
+        p.session = Some(Session {
+            conn: Conn {
+                name: "n".into(),
+                env: Env::Prod,
+                kind: Kind::Postgres,
+                db_name: "d".into(),
+                db_user: "u".into(),
+                port: 1,
+                forward: String::new(),
+            },
+            password: String::new(),
+            tunnel: None,
+            objs: vec![],
+        });
+        p.focus = Focus::Console;
+        type_in(&mut p, "delete from t");
+        p.on_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(p.confirm_sql.is_some());
+        p.on_key(KeyCode::Char('n'), KeyModifiers::NONE);
+        assert!(p.confirm_sql.is_none() && p.rx.is_none());
+    }
+}

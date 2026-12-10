@@ -10,6 +10,7 @@ mod branch;
 mod clipboard;
 mod code;
 mod dashboard;
+mod dbpanel;
 mod elicit;
 mod finder;
 mod git;
@@ -192,6 +193,7 @@ struct Tab {
     pending: Option<session::Pending>,
     /// Read-only code browser shown in place of the sidebar.
     code: Option<code::Browser>,
+    db: Option<dbpanel::Panel>,
 }
 
 impl Drop for Tab {
@@ -274,6 +276,7 @@ impl Tab {
             extra_dirs: vec![],
             pending: None,
             code: None,
+            db: None,
         }
     }
 
@@ -451,6 +454,7 @@ enum Pane {
     Subagents,
     Mcp,
     Code,
+    Db,
 }
 
 /// Top-down scroll state for a sidebar box (0 = top).
@@ -644,6 +648,10 @@ impl App {
                 .code
                 .as_ref()
                 .is_some_and(code::Browser::indexing)
+            || self.tabs[self.current]
+                .db
+                .as_ref()
+                .is_some_and(dbpanel::Panel::busy)
             || self
                 .tabs
                 .iter()
@@ -690,7 +698,7 @@ impl App {
 
     fn side_scroll_mut(&mut self, pane: Pane) -> Option<&mut SideScroll> {
         match pane {
-            Pane::Transcript | Pane::Code => None,
+            Pane::Transcript | Pane::Code | Pane::Db => None,
             Pane::Dashboard => Some(&mut self.dash_scroll),
             Pane::Subagents => Some(&mut self.tabs[self.current].sub_scroll),
             Pane::Mcp => Some(&mut self.tabs[self.current].mcp_scroll),
@@ -698,6 +706,12 @@ impl App {
     }
 
     fn scroll_pane(&mut self, pane: Pane, delta: isize) {
+        if pane == Pane::Db {
+            if let Some(d) = &mut self.tabs[self.current].db {
+                d.scroll(delta);
+            }
+            return;
+        }
         if pane == Pane::Code {
             if let Some(c) = &mut self.tabs[self.current].code {
                 c.scroll(delta);
@@ -721,6 +735,9 @@ impl App {
     }
 
     fn scroll_pane_page(&mut self, pane: Pane, up: bool) {
+        if pane == Pane::Db {
+            return self.scroll_pane(pane, if up { -10 } else { 10 });
+        }
         if pane == Pane::Code {
             let step = self.tabs[self.current]
                 .code
@@ -736,6 +753,12 @@ impl App {
     }
 
     fn scroll_pane_edge(&mut self, pane: Pane, top: bool) {
+        if pane == Pane::Db {
+            if let Some(d) = &mut self.tabs[self.current].db {
+                d.edge(top);
+            }
+            return;
+        }
         if pane == Pane::Code {
             if let Some(c) = &mut self.tabs[self.current].code {
                 c.edge(top);
@@ -775,6 +798,22 @@ impl App {
             self.focus = Pane::Code;
             if let Some(c) = &mut t.code {
                 c.on_mouse(m);
+            }
+            return true;
+        }
+        if matches!(
+            m.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && self.pane_at(m.column, m.row) == Some(Pane::Db)
+        {
+            let t = &mut self.tabs[self.current];
+            t.sel = None;
+            t.typing = false;
+            self.focus = Pane::Db;
+            match m.kind {
+                MouseEventKind::ScrollUp => self.scroll_pane(Pane::Db, -3),
+                MouseEventKind::ScrollDown => self.scroll_pane(Pane::Db, 3),
+                _ => {}
             }
             return true;
         }
@@ -1160,6 +1199,26 @@ impl App {
         let ctrl = mods.contains(KeyModifiers::CONTROL);
         let alt = mods.contains(KeyModifiers::ALT);
         let t = &mut self.tabs[self.current];
+        if self.focus == Pane::Db
+            && !t.typing
+            && t.perm.is_none()
+            && t.elicit.is_none()
+            && let Some(d) = &mut t.db
+        {
+            match d.on_key(code, mods) {
+                dbpanel::Key::Handled => return false,
+                dbpanel::Key::Blur => {
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                dbpanel::Key::Close => {
+                    t.db = None;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                dbpanel::Key::Unhandled => {}
+            }
+        }
         match code {
             KeyCode::Tab | KeyCode::BackTab
                 if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
@@ -1302,6 +1361,11 @@ impl App {
                     t.editor.insert('\n')
                 }
                 KeyCode::Enter => match t.editor.text.trim() {
+                    "/db" => {
+                        t.editor.take();
+                        t.typing = false;
+                        self.open_db();
+                    }
                     "/clear" | "/restart" => {
                         let fresh = t.editor.text.trim() == "/clear";
                         t.editor.take();
@@ -1362,8 +1426,10 @@ impl App {
             )),
             KeyCode::Char('x') if t.working() => self.confirm = Some(Confirm::CloseTab),
             KeyCode::Char('x') => self.close_current(),
-            KeyCode::Char('d') if t.code.is_some() => {
+            KeyCode::Char('D') => self.open_db(),
+            KeyCode::Char('d') if t.code.is_some() || t.db.is_some() => {
                 t.code = None;
+                t.db = None;
                 self.dash = Dash::Side;
                 self.focus = Pane::Transcript;
             }
@@ -1381,6 +1447,7 @@ impl App {
                     t.code = None;
                     self.focus = Pane::Transcript;
                 } else {
+                    t.db = None;
                     t.code = Some(code::Browser::open(std::path::PathBuf::from(&t.cwd)));
                     self.focus = Pane::Code;
                     if self.dash == Dash::Full {
@@ -1574,6 +1641,7 @@ impl App {
             self.dash = Dash::Side;
         }
         let t = &mut self.tabs[self.current];
+        t.db = None;
         if t.code.as_ref().is_none_or(|c| c.root() != root) {
             t.code = Some(code::Browser::open(root));
         }
@@ -1582,6 +1650,24 @@ impl App {
         }
         t.typing = false;
         self.focus = Pane::Code;
+    }
+
+    /// Toggles the DB console in the right-hand panel (replaces the code browser).
+    fn open_db(&mut self) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let t = &mut self.tabs[self.current];
+        if t.db.is_some() {
+            t.db = None;
+            self.focus = Pane::Transcript;
+            return;
+        }
+        t.code = None;
+        t.typing = false;
+        t.db = Some(dbpanel::Panel::open(&t.name));
+        self.focus = Pane::Db;
     }
 
     /// Opens the read-only Git view for the current tab's folder(s).
