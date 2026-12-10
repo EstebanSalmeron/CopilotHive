@@ -628,7 +628,14 @@ fn logo() -> Vec<Line<'static>> {
         "█ █  ███   █   ███",
     ];
     const SIDE: [&str; 5] = ["⬢⬡⬢⬡ ", "⬡⬢⬡⬢ ", "⬢⬡⬢⬡ ", "⬡⬢⬡⬢ ", "⬢⬡⬢⬡ "];
-    let tag = ["", "C O P I L O T", "─────────────", "multi-agent", ""];
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let tag = [
+        "",
+        "C O P I L O T",
+        "─────────────",
+        "multi-agent",
+        version.as_str(),
+    ];
     (0..5)
         .map(|i| {
             Line::from(vec![

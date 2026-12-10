@@ -48,6 +48,10 @@ async fn main() -> Result<()> {
             };
             tui::run(projects, focus, lazy).await
         }
+        Some("--version" | "-V") => {
+            println!("copilot-hive {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("update") => {
             if let Some(tag) = update::newer_release() {
                 println!("updating to {tag}...");
