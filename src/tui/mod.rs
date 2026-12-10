@@ -969,6 +969,12 @@ impl App {
         if let Some(el) = &mut t.elicit {
             return el.on_paste(text);
         }
+        if self.focus == Pane::Db
+            && !t.typing
+            && let Some(d) = &mut t.db
+        {
+            return d.on_paste(text);
+        }
         let clean = clipboard::sanitize(text);
         if clean.is_empty() {
             return false;

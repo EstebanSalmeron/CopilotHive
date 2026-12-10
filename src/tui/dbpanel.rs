@@ -365,6 +365,22 @@ impl Panel {
         }
     }
 
+    pub(super) fn on_paste(&mut self, text: &str) -> bool {
+        if let Some(f) = &mut self.form {
+            if f.idx >= CHOICE_FIELDS {
+                let clean: String = text.trim_matches(['\r', '\n']).replace(['\r', '\n'], "");
+                f.fields[f.idx].value.push_str(&clean);
+            }
+            return true;
+        }
+        if self.focus == Focus::Console && self.confirm_sql.is_none() {
+            self.editor
+                .insert_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            return true;
+        }
+        false
+    }
+
     fn form_key(&mut self, code: KeyCode) {
         let Some(f) = &mut self.form else { return };
         let last = f.fields.len() - 1;
@@ -858,6 +874,19 @@ mod tests {
         );
         p.on_key(KeyCode::Esc, KeyModifiers::NONE);
         assert!(p.form.is_none());
+    }
+
+    #[test]
+    fn paste_fills_the_focused_form_field() {
+        let mut p = Panel::open("proj-without-connections");
+        p.on_key(KeyCode::Tab, KeyModifiers::NONE);
+        p.on_key(KeyCode::Tab, KeyModifiers::NONE);
+        p.on_key(KeyCode::Tab, KeyModifiers::NONE);
+        assert!(p.on_paste("my_db\n"));
+        assert_eq!(
+            p.form.as_ref().map(|f| f.fields[3].value.as_str()),
+            Some("my_db")
+        );
     }
 
     #[test]
