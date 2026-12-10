@@ -296,6 +296,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             ),
         ),
         (
+            "D / /db",
+            tr(
+                "consola SQL (postgres/mysql); /db [@conn] <pregunta> pide el SQL al agente",
+                "SQL console (postgres/mysql); /db [@conn] <question> has the agent write the SQL",
+            ),
+        ),
+        (
             "Ctrl+P",
             tr(
                 "buscar archivo (difuso) en los proyectos de la sesión y abrirlo en el visor de código",
