@@ -236,7 +236,8 @@ impl Panel {
         }
     }
 
-    /// `/db [@conn] [question]`: connects (`None` = first dev, `Some("")` = pick from a list)
+    /// `/db [@conn] [question]`: connects (`None` = the only dev connection, else a picker;
+    /// `Some("")` = picker)
     /// and, with a question, queues it for the agent once the connection is ready.
     pub(super) fn ask(
         &mut self,
@@ -259,16 +260,16 @@ impl Panel {
                 return Ok(());
             }
             Some(spec) => self.resolve(spec)?,
-            None => self
-                .conns
-                .iter()
-                .position(|c| c.env == Env::Dev)
-                .ok_or_else(|| {
-                    tr(
-                        "no hay ninguna conexión dev configurada",
-                        "no dev connection configured",
-                    )
-                })?,
+            None => {
+                let devs: Vec<usize> = (0..self.conns.len())
+                    .filter(|&i| self.conns[i].env == Env::Dev)
+                    .collect();
+                if devs.len() == 1 {
+                    devs[0]
+                } else {
+                    return self.ask(Some(""), question);
+                }
+            }
         };
         self.connect_to(i, question)
     }
