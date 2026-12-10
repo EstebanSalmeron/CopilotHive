@@ -1696,11 +1696,20 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("?", tr("ayuda", "help")),
         ])
     } else {
-        let mut h = vec![
+        let upd = match (&app.new_version, app.updating) {
+            (_, true) => Some(tr("actualizando…", "updating…").to_string()),
+            (Some(v), false) => Some(format!("{} {v}", tr("actualizar a", "update to"))),
+            _ => None,
+        };
+        let mut h = vec![];
+        if let Some(u) = &upd {
+            h.push(("U", u.as_str()));
+        }
+        h.extend([
             ("Enter", tr("escribir", "type")),
             ("↑↓ PgUp/Dn", "scroll"),
             ("Tab", tr("proyecto", "project")),
-        ];
+        ]);
         if grouped {
             h.push(("{ }", tr("grupo", "group")));
         }

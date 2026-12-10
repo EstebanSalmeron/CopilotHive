@@ -62,6 +62,8 @@ enum Msg {
     Session(String),
     Done(String),
     Warn(String),
+    NewVersion(String),
+    Updated(Result<(), String>),
     Failed(String),
     History(history::Loaded),
     Open(open::Loaded),
@@ -506,6 +508,9 @@ struct Selector {
 }
 
 pub struct App {
+    /// Newer release tag found at startup (`U` installs it).
+    new_version: Option<String>,
+    updating: bool,
     tabs: Vec<Tab>,
     next_id: usize,
     current: usize,
@@ -558,6 +563,32 @@ impl App {
     }
 
     fn on_msg(&mut self, id: usize, m: Msg) {
+        match m {
+            Msg::NewVersion(tag) => {
+                self.new_version = Some(tag);
+            }
+            Msg::Updated(r) => {
+                self.updating = false;
+                let text = match r {
+                    Ok(()) => settings::tr(
+                        "actualizado: reinicia copilot-hive para usar la nueva versión",
+                        "updated: restart copilot-hive to use the new version",
+                    )
+                    .to_string(),
+                    Err(e) => format!(
+                        "{}: {e}",
+                        settings::tr("fallo al actualizar", "update failed")
+                    ),
+                };
+                if let Some(t) = self.tabs.get_mut(self.current) {
+                    t.push(Item::Note(text));
+                }
+            }
+            m => self.on_msg_tab(id, m),
+        }
+    }
+
+    fn on_msg_tab(&mut self, id: usize, m: Msg) {
         if let Msg::MonthUsage(map) = m {
             for (sid, n) in map {
                 self.record_month(sid, n);
@@ -634,7 +665,12 @@ impl App {
                 t.perm = None;
                 t.elicit = None;
             }
-            Msg::History(_) | Msg::Open(_) | Msg::Git(_) | Msg::MonthUsage(_) => {}
+            Msg::History(_)
+            | Msg::Open(_)
+            | Msg::Git(_)
+            | Msg::MonthUsage(_)
+            | Msg::NewVersion(_)
+            | Msg::Updated(_) => {}
         }
     }
 
@@ -1422,6 +1458,7 @@ impl App {
                 spawn_read_dir(req, dir, false, &self.tx);
             }
             KeyCode::Char('H') => self.open_history(),
+            KeyCode::Char('U') => self.start_update(),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('C') => self.confirm = Some(Confirm::Clear),
             KeyCode::Char('R') => self.confirm = Some(Confirm::Restart),
@@ -1680,6 +1717,25 @@ impl App {
     }
 
     /// Opens the past-sessions list for the current tab's folder.
+    fn start_update(&mut self) {
+        let note = if self.updating {
+            settings::tr("actualización en curso…", "update already running")
+        } else if self.new_version.is_none() {
+            settings::tr("ya tienes la última versión", "already up to date")
+        } else {
+            self.updating = true;
+            let tx = self.tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let r = crate::update::install().map_err(|e| format!("{e:#}"));
+                let _ = tx.send((0, Msg::Updated(r)));
+            });
+            settings::tr("actualizando…", "updating…")
+        };
+        if let Some(t) = self.tabs.get_mut(self.current) {
+            t.push(Item::Note(note.into()));
+        }
+    }
+
     fn open_history(&mut self) {
         self.open_history_of(None);
     }
@@ -1995,17 +2051,13 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         let tx = tx.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(tag) = crate::update::newer_release() {
-                let _ = tx.send((
-                    0,
-                    Msg::Warn(format!(
-                        "{} {tag}: https://github.com/EstebanSalmeron/CopilotHive/releases/latest",
-                        settings::tr("nueva versión disponible", "new version available")
-                    )),
-                ));
+                let _ = tx.send((0, Msg::NewVersion(tag)));
             }
         });
     }
     let mut app = App {
+        new_version: None,
+        updating: false,
         saved_n: multi::load().len(),
         next_id: tabs.len(),
         recent: tabs.get(focus).map(|t| vec![t.id]).unwrap_or_default(),
@@ -2168,6 +2220,8 @@ mod tests {
         tabs.iter_mut().enumerate().for_each(|(i, t)| t.id = i);
         App {
             saved_n: 0,
+            new_version: None,
+            updating: false,
             next_id: tabs.len(),
             recent: tabs.first().map(|t| vec![t.id]).unwrap_or_default(),
             tabs,

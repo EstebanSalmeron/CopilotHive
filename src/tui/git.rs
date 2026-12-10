@@ -539,9 +539,9 @@ pub(super) fn discover_repos(roots: &[PathBuf]) -> Vec<RepoEntry> {
             let top = String::from_utf8_lossy(&o.stdout).trim().to_string();
             if !top.is_empty() {
                 raw_paths.push(PathBuf::from(top));
-                continue;
             }
         }
+        // Also scan below: a repo root may contain nested repos.
         scan_repos(root, 0, &mut raw_paths);
     }
 
@@ -2715,6 +2715,23 @@ mod tests {
     }
 
     #[test]
+    fn discovers_nested_repos_below_a_repo_root() {
+        let root = std::env::temp_dir().join(format!(
+            "copilot-hive-nested-test-{}-{}",
+            std::process::id(),
+            next_req()
+        ));
+        for p in [root.clone(), root.join("bff")] {
+            std::fs::create_dir_all(p.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(p.join(".git/refs")).unwrap();
+            std::fs::write(p.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let repos = discover_repos(std::slice::from_ref(&root));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(repos.len(), 2, "{repos:?}");
+    }
+
+    #[test]
     fn discovers_multiple_repos_in_workspace_folder() {
         let base = std::env::temp_dir().join(format!(
             "copilot-hive-ws-test-{}-{}",
@@ -2753,10 +2770,10 @@ mod tests {
         make_repo(&ws.join("node_modules/pkg"), "nm");
         make_repo(&ws.join("target/sub"), "tgt");
 
-        // Extra dir repo (outside ws) + duplicate of ws/api.
+        // Extra dir repo (outside ws) + duplicate root.
         make_repo(&extra, "dev");
 
-        let repos = discover_repos(&[ws.clone(), extra.clone(), ws.join("api")]);
+        let repos = discover_repos(&[ws.clone(), extra.clone(), ws.clone()]);
         let names: Vec<(&str, Option<&str>)> = repos
             .iter()
             .map(|r| (r.name.as_str(), r.branch.as_deref()))
