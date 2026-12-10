@@ -83,6 +83,11 @@ impl Prompt {
         }
     }
 
+    /// Several fields: Tab/Shift+Tab move between them instead of switching project tabs.
+    pub(super) fn is_form(&self) -> bool {
+        self.fields.len() > 1
+    }
+
     pub(super) fn wants_text(&self) -> bool {
         matches!(
             self.fields.get(self.focus).map(|f| &f.kind),
@@ -122,7 +127,7 @@ impl Prompt {
                 return Action::None;
             }
             KeyCode::Enter => {
-                if self.focus + 1 < self.fields.len() && self.wants_text() {
+                if self.focus + 1 < self.fields.len() {
                     self.focus += 1;
                     return Action::None;
                 }
@@ -317,8 +322,8 @@ impl Prompt {
         }
         let hint = if self.fields.len() > 1 {
             tr(
-                "Tab cambiar campo · Enter responder · Esc cancelar",
-                "Tab next field · Enter submit · Esc cancel",
+                "Tab/Enter siguiente campo (Enter en el último responde) · ↑↓ elegir · Esc cancelar",
+                "Tab/Enter next field (Enter on the last submits) · ↑↓ pick · Esc cancel",
             )
         } else if self.wants_text() {
             tr(
@@ -525,5 +530,40 @@ mod tests {
         assert!(matches!(p2.on_key(key(KeyCode::Esc)), Action::Cancel));
         drop(p2);
         assert!(rx2.blocking_recv().is_err());
+    }
+
+    #[test]
+    fn multi_field_form_advances_with_enter_and_tab_before_submitting() {
+        let (reply, mut rx) = oneshot::channel();
+        let mut p = Prompt::new(Elicit {
+            params: json!({
+                "mode": "form",
+                "message": "Setup",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "string", "enum": ["X", "Y"]},
+                        "b": {"type": "string"},
+                        "c": {"type": "string", "enum": ["P", "Q"]}
+                    }
+                }
+            }),
+            reply,
+        });
+        assert!(p.is_form());
+        p.on_key(key(KeyCode::Char('2')));
+        assert!(matches!(p.on_key(key(KeyCode::Enter)), Action::None));
+        assert_eq!(p.focus, 1);
+        p.on_paste("hello");
+        assert!(matches!(p.on_key(key(KeyCode::Tab)), Action::None));
+        assert_eq!(p.focus, 2);
+        p.on_key(key(KeyCode::BackTab));
+        assert_eq!(p.focus, 1);
+        p.on_key(key(KeyCode::Enter));
+        assert!(matches!(p.on_key(key(KeyCode::Enter)), Action::Submit(_)));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Some(json!({"a": "Y", "b": "hello", "c": "P"}))
+        );
     }
 }

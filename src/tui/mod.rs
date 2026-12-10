@@ -1161,6 +1161,8 @@ impl App {
         let alt = mods.contains(KeyModifiers::ALT);
         let t = &mut self.tabs[self.current];
         match code {
+            KeyCode::Tab | KeyCode::BackTab
+                if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
             KeyCode::Tab => return self.switch_by(1),
             KeyCode::BackTab => return self.switch_by(-1),
             KeyCode::Char('c') if ctrl => {
