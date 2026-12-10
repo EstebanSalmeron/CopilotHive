@@ -1659,12 +1659,40 @@ impl App {
         self.focus = Pane::Code;
     }
 
+    /// Projects whose DB connections a tab shows: itself, or every member of a group session
+    /// (its folders matched to the single-project tabs, else named after the folder).
+    fn db_projects(&self, i: usize) -> Vec<String> {
+        let t = &self.tabs[i];
+        if t.extra_dirs.is_empty() {
+            return vec![t.name.clone()];
+        }
+        let mut out: Vec<String> = vec![];
+        for dir in Self::tab_dirs(t) {
+            let dir = dir.to_string_lossy().into_owned();
+            let name = self
+                .tabs
+                .iter()
+                .find(|o| o.extra_dirs.is_empty() && o.cwd == dir)
+                .map(|o| o.name.clone())
+                .or_else(|| {
+                    std::path::Path::new(&dir)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                });
+            if let Some(n) = name.filter(|n| !out.contains(n)) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
     /// Toggles the DB console in the right-hand panel (replaces the code browser).
     fn open_db(&mut self) {
         self.git = None;
         if self.dash == Dash::Full {
             self.dash = Dash::Side;
         }
+        let projects = self.db_projects(self.current);
         let t = &mut self.tabs[self.current];
         if t.db.is_some() {
             t.db = None;
@@ -1673,7 +1701,7 @@ impl App {
         }
         t.code = None;
         t.typing = false;
-        t.db = Some(dbpanel::Panel::open(&t.name));
+        t.db = Some(dbpanel::Panel::open(projects));
         self.focus = Pane::Db;
     }
 
@@ -2563,6 +2591,18 @@ mod tests {
         assert_eq!(t.cwd, "/tmp/hive-nonexistent/a");
         assert_eq!(t.extra_dirs, ["/tmp/hive-nonexistent/c"]);
         assert_eq!((a.current, t.group.as_deref()), (3, Some(multi::GROUP)));
+    }
+
+    #[test]
+    fn group_session_aggregates_member_projects_for_db() {
+        let mut ts: Vec<Tab> = ["a", "b", "g"].iter().map(|n| tab(n)).collect();
+        for (t, d) in ts.iter_mut().zip(["/w/a", "/w/b", "/w/a"]) {
+            t.cwd = d.into();
+        }
+        ts[2].extra_dirs = vec!["/w/b".into(), "/w/unknown".into()];
+        let a = app(ts);
+        assert_eq!(a.db_projects(0), ["a"]);
+        assert_eq!(a.db_projects(2), ["a", "b", "unknown"]);
     }
 
     #[test]

@@ -40,25 +40,38 @@ struct Field {
 }
 
 struct Form {
+    projects: Vec<String>,
+    proj: usize,
     env: usize,
     kind: usize,
     fields: Vec<Field>,
     idx: usize,
 }
 
-const CHOICE_FIELDS: usize = 2;
+const F_PROJ: usize = 0;
+const F_ENV: usize = 1;
+const F_NAME: usize = 3;
+const F_DB: usize = 4;
+const F_USER: usize = 5;
+const F_PW: usize = 6;
+const F_PORT: usize = 7;
+const F_FWD: usize = 8;
+const CHOICE_FIELDS: usize = 3;
 
 impl Form {
-    fn new() -> Form {
+    fn new(projects: &[String]) -> Form {
         let f = |label, value: &str, secret| Field {
             label,
             value: value.into(),
             secret,
         };
         Form {
+            projects: projects.to_vec(),
+            proj: 0,
             env: 0,
             kind: 0,
             fields: vec![
+                f("project", "", false),
                 f("environment", "", false),
                 f("engine", "", false),
                 f("name", "", false),
@@ -77,30 +90,37 @@ impl Form {
     }
 
     fn build(&self) -> Result<(Conn, String), String> {
-        let port: u16 = self.value(6).parse().map_err(|_| "port must be a number")?;
-        if self.value(3).is_empty() || self.value(4).is_empty() || self.fields[5].value.is_empty() {
+        let port: u16 = self
+            .value(F_PORT)
+            .parse()
+            .map_err(|_| "port must be a number")?;
+        if self.value(F_DB).is_empty()
+            || self.value(F_USER).is_empty()
+            || self.fields[F_PW].value.is_empty()
+        {
             return Err("db_name, db_user and db_password are required".into());
         }
-        let name = if self.value(2).is_empty() {
-            self.value(3)
+        let name = if self.value(F_NAME).is_empty() {
+            self.value(F_DB)
         } else {
-            self.value(2)
+            self.value(F_NAME)
         };
         let conn = Conn {
+            project: self.projects[self.proj].clone(),
             name: name.into(),
             env: Env::ALL[self.env],
             kind: Kind::ALL[self.kind],
-            db_name: self.value(3).into(),
-            db_user: self.value(4).into(),
+            db_name: self.value(F_DB).into(),
+            db_user: self.value(F_USER).into(),
             port,
-            forward: self.value(7).into(),
+            forward: self.value(F_FWD).into(),
         };
-        Ok((conn, self.fields[5].value.clone()))
+        Ok((conn, self.fields[F_PW].value.clone()))
     }
 }
 
 pub(super) struct Panel {
-    project: String,
+    projects: Vec<String>,
     conns: Vec<Conn>,
     sel: usize,
     obj_sel: usize,
@@ -134,14 +154,15 @@ fn pad(s: &str, w: usize) -> String {
 }
 
 impl Panel {
-    pub(super) fn open(project: &str) -> Panel {
-        let (conns, msg) = match db::load(project) {
+    /// `projects`: the tab's project, or every member project of a group session.
+    pub(super) fn open(projects: Vec<String>) -> Panel {
+        let (conns, msg) = match db::load(&projects) {
             Ok(c) => (c, None),
             Err(e) => (vec![], Some((true, format!("{e:#}")))),
         };
         Panel {
-            project: project.into(),
-            form: conns.is_empty().then(Form::new),
+            form: conns.is_empty().then(|| Form::new(&projects)),
+            projects,
             conns,
             sel: 0,
             obj_sel: 0,
@@ -222,7 +243,7 @@ impl Panel {
             return;
         }
         self.session = None;
-        let password = match db::keychain_get(&conn.account(&self.project)) {
+        let password = match db::keychain_get(&conn.account()) {
             Ok(p) => p,
             Err(e) => return self.note(true, format!("{e:#}")),
         };
@@ -391,10 +412,10 @@ impl Panel {
             KeyCode::Tab | KeyCode::Down => f.idx = (f.idx + 1) % f.fields.len(),
             KeyCode::BackTab | KeyCode::Up => f.idx = (f.idx + f.fields.len() - 1) % f.fields.len(),
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if f.idx < CHOICE_FIELDS => {
-                let (cur, n) = if f.idx == 0 {
-                    (&mut f.env, Env::ALL.len())
-                } else {
-                    (&mut f.kind, Kind::ALL.len())
+                let (cur, n) = match f.idx {
+                    F_PROJ => (&mut f.proj, f.projects.len()),
+                    F_ENV => (&mut f.env, Env::ALL.len()),
+                    _ => (&mut f.kind, Kind::ALL.len()),
                 };
                 *cur = if code == KeyCode::Left {
                     (*cur + n - 1) % n
@@ -405,10 +426,10 @@ impl Panel {
             KeyCode::Enter if f.idx < last => f.idx += 1,
             KeyCode::Enter => match f.build() {
                 Err(e) => self.note(true, e),
-                Ok((conn, pw)) => match db::save(&self.project, &conn, &pw) {
+                Ok((conn, pw)) => match db::save(&conn, &pw) {
                     Err(e) => self.note(true, format!("{e:#}")),
                     Ok(()) => {
-                        self.conns = db::load(&self.project).unwrap_or_default();
+                        self.conns = db::load(&self.projects).unwrap_or_default();
                         self.sel = self.conns.iter().position(|c| *c == conn).unwrap_or(0);
                         self.form = None;
                         self.note(
@@ -455,13 +476,13 @@ impl Panel {
                 }
             }
             KeyCode::Tab => self.focus = Focus::Console,
-            KeyCode::Char('a') => self.form = Some(Form::new()),
+            KeyCode::Char('a') => self.form = Some(Form::new(&self.projects)),
             KeyCode::Char('x') => self.disconnect(),
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('d') if self.session.is_none() && !self.conns.is_empty() => {
                 if was_armed {
                     let c = self.conns.remove(self.sel);
-                    let m = match db::remove(&self.project, &c) {
+                    let m = match db::remove(&c) {
                         Ok(()) => (false, format!("deleted {} [{}]", c.name, c.env.label())),
                         Err(e) => (true, format!("{e:#}")),
                     };
@@ -588,7 +609,7 @@ impl Panel {
         let env = self.active().or(self.conns.get(self.sel)).map(|c| c.env);
         let color = env.map_or(c_border(), env_color);
         let mut title = vec![Span::styled(
-            format!(" DB · {} ", self.project),
+            format!(" DB · {} ", self.projects.join(" + ")),
             bold(c_fg()),
         )];
         if let Some(c) = self.active().or(self.conns.get(self.sel)) {
@@ -664,8 +685,13 @@ impl Panel {
                         .bg(c_surface())
                         .add_modifier(ratatui::style::Modifier::BOLD);
                 }
+                let owner = if self.projects.len() > 1 {
+                    format!(" · {}", c.project)
+                } else {
+                    String::new()
+                };
                 lines.push(Line::styled(
-                    trunc(&format!("● {} [{}]", c.name, c.env.label()), w),
+                    trunc(&format!("● {} [{}]{owner}", c.name, c.env.label()), w),
                     st,
                 ));
             }
@@ -794,7 +820,7 @@ impl Panel {
             format!(
                 "{} · {}",
                 tr("Nueva conexión", "New connection"),
-                self.project
+                self.projects.join(" + ")
             ),
             bold(c_accent()),
         )];
@@ -803,11 +829,12 @@ impl Panel {
         for (i, fl) in form.fields.iter().enumerate() {
             let on = i == form.idx;
             let (val, st) = match i {
-                0 => (
+                F_PROJ => (format!("‹ {} ›", form.projects[form.proj]), fg(c_fg())),
+                F_ENV => (
                     format!("‹ {} ›", Env::ALL[form.env].label()),
                     fg(env_color(Env::ALL[form.env])),
                 ),
-                1 => (format!("‹ {} ›", Kind::ALL[form.kind].label()), fg(c_fg())),
+                2 => (format!("‹ {} ›", Kind::ALL[form.kind].label()), fg(c_fg())),
                 _ if fl.secret => ("•".repeat(fl.value.chars().count()), fg(c_fg())),
                 _ => (fl.value.clone(), fg(c_fg())),
             };
@@ -853,33 +880,34 @@ mod tests {
 
     #[test]
     fn form_validates_and_builds_connection() {
-        let mut f = Form::new();
+        let mut f = Form::new(&["p".to_string()]);
         assert!(f.build().is_err());
-        f.fields[3].value = "styles".into();
-        f.fields[4].value = "app".into();
-        f.fields[5].value = "secret".into();
+        f.fields[F_DB].value = "styles".into();
+        f.fields[F_USER].value = "app".into();
+        f.fields[F_PW].value = "secret".into();
         f.env = 2;
-        f.fields[7].value = "d1".into();
+        f.fields[F_FWD].value = "d1".into();
         let (c, pw) = f.build().unwrap();
         assert_eq!(
             (c.name.as_str(), c.env, c.port, pw.as_str()),
             ("styles", Env::Prod, 5433, "secret")
         );
-        f.fields[6].value = "x".into();
+        f.fields[F_PORT].value = "x".into();
         assert!(f.build().is_err());
     }
 
     #[test]
     fn empty_panel_opens_form_and_walks_fields() {
-        let mut p = Panel::open("proj-without-connections");
+        let mut p = Panel::open(vec!["proj-without-connections".into()]);
         assert!(p.form.is_some());
+        p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Right, KeyModifiers::NONE);
         assert_eq!(p.form.as_ref().map(|f| f.env), Some(1));
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         type_in(&mut p, "db1");
         assert_eq!(
-            p.form.as_ref().map(|f| f.fields[2].value.as_str()),
+            p.form.as_ref().map(|f| f.fields[F_NAME].value.as_str()),
             Some("db1")
         );
         p.on_key(KeyCode::Esc, KeyModifiers::NONE);
@@ -888,7 +916,7 @@ mod tests {
 
     #[test]
     fn paste_fills_the_focused_form_field() {
-        let mut p = Panel::open("proj-without-connections");
+        let mut p = Panel::open(vec!["proj-without-connections".into()]);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
@@ -901,10 +929,11 @@ mod tests {
 
     #[test]
     fn prod_write_needs_confirmation() {
-        let mut p = Panel::open("x");
+        let mut p = Panel::open(vec!["x".into()]);
         p.form = None;
         p.session = Some(Session {
             conn: Conn {
+                project: "x".into(),
                 name: "n".into(),
                 env: Env::Prod,
                 kind: Kind::Postgres,

@@ -55,6 +55,8 @@ impl Kind {
 /// One database in one environment. The password lives in the macOS Keychain, never here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Conn {
+    /// Project (tab) that owns the connection; group sessions aggregate their members' connections.
+    pub project: String,
     pub name: String,
     pub env: Env,
     pub kind: Kind,
@@ -67,22 +69,15 @@ pub struct Conn {
 }
 
 impl Conn {
-    pub fn account(&self, project: &str) -> String {
-        format!("{project}/{}/{}", self.name, self.env.label())
+    pub fn account(&self) -> String {
+        format!("{}/{}/{}", self.project, self.name, self.env.label())
     }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
-    connections: Vec<Saved>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Saved {
-    project: String,
-    #[serde(flatten)]
-    conn: Conn,
+    connections: Vec<Conn>,
 }
 
 fn store_path() -> Option<PathBuf> {
@@ -109,48 +104,44 @@ fn write_store(path: &Path, s: &Store) -> Result<()> {
     Ok(())
 }
 
-pub fn load(project: &str) -> Result<Vec<Conn>> {
+/// Connections of all `projects`, in project order (then name, then dev/test/prod).
+pub fn load(projects: &[String]) -> Result<Vec<Conn>> {
     let Some(p) = store_path() else {
         return Ok(vec![]);
     };
     let mut v: Vec<Conn> = read_store(&p)?
         .connections
         .into_iter()
-        .filter(|s| s.project == project)
-        .map(|s| s.conn)
+        .filter(|c| projects.contains(&c.project))
         .collect();
-    v.sort_by(|a, b| (&a.name, a.env as u8).cmp(&(&b.name, b.env as u8)));
+    let rank = |c: &Conn| projects.iter().position(|p| *p == c.project);
+    v.sort_by(|a, b| (rank(a), &a.name, a.env as u8).cmp(&(rank(b), &b.name, b.env as u8)));
     Ok(v)
 }
 
 fn same(a: &Conn, b: &Conn) -> bool {
-    a.name == b.name && a.env == b.env
+    a.project == b.project && a.name == b.name && a.env == b.env
 }
 
-/// Saves the connection (replacing one with the same name+env) and its password.
-pub fn save(project: &str, conn: &Conn, password: &str) -> Result<()> {
-    keychain_set(&conn.account(project), password)?;
+/// Saves the connection (replacing one with the same project+name+env) and its password.
+pub fn save(conn: &Conn, password: &str) -> Result<()> {
+    keychain_set(&conn.account(), password)?;
     let Some(p) = store_path() else {
         return Ok(());
     };
     let mut s = read_store(&p)?;
-    s.connections
-        .retain(|x| !(x.project == project && same(&x.conn, conn)));
-    s.connections.push(Saved {
-        project: project.into(),
-        conn: conn.clone(),
-    });
+    s.connections.retain(|x| !same(x, conn));
+    s.connections.push(conn.clone());
     write_store(&p, &s)
 }
 
-pub fn remove(project: &str, conn: &Conn) -> Result<()> {
-    keychain_delete(&conn.account(project));
+pub fn remove(conn: &Conn) -> Result<()> {
+    keychain_delete(&conn.account());
     let Some(p) = store_path() else {
         return Ok(());
     };
     let mut s = read_store(&p)?;
-    s.connections
-        .retain(|x| !(x.project == project && same(&x.conn, conn)));
+    s.connections.retain(|x| !same(x, conn));
     write_store(&p, &s)
 }
 
@@ -624,6 +615,7 @@ mod tests {
     #[test]
     fn connection_account_is_unique_per_env() {
         let c = Conn {
+            project: "proj".into(),
             name: "style".into(),
             env: Env::Prod,
             kind: Kind::Postgres,
@@ -632,6 +624,6 @@ mod tests {
             port: 5433,
             forward: String::new(),
         };
-        assert_eq!(c.account("proj"), "proj/style/prod");
+        assert_eq!(c.account(), "proj/style/prod");
     }
 }
