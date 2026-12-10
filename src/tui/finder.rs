@@ -79,6 +79,16 @@ fn walk(roots: &[PathBuf]) -> Vec<File> {
     out
 }
 
+/// Keeps the tail of `s` (the folders closest to the file), cutting the start with `…`.
+fn head_trunc(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    if n <= w {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - (w - 1)).collect();
+    format!("…{tail}")
+}
+
 impl Finder {
     pub(super) fn new(roots: Vec<PathBuf>) -> Self {
         let (tx, rx) = channel();
@@ -172,12 +182,37 @@ impl Finder {
             .skip(off)
             .take(rows)
             .map(|(row, &i)| {
-                let text = trunc(&self.files[i].display, w.saturating_sub(2));
-                if row == self.sel {
-                    Line::styled(format!("▶ {text}"), bold(c_bg()).bg(c_accent()))
+                let file = &self.files[i];
+                let name = trunc(&file.name, w.saturating_sub(2));
+                let dir = file
+                    .display
+                    .strip_suffix(file.name.as_str())
+                    .unwrap_or("")
+                    .trim_end_matches('/');
+                let room = w.saturating_sub(name.chars().count() + 4);
+                let dir = if room >= 4 {
+                    head_trunc(dir, room)
                 } else {
-                    Line::styled(format!("  {text}"), fg(c_fg()))
-                }
+                    String::new()
+                };
+                let on = row == self.sel;
+                let (name_st, dir_st) = if on {
+                    (bold(c_bg()).bg(c_accent()), fg(c_bg()).bg(c_accent()))
+                } else {
+                    (bold(c_fg()), fg(c_dim()))
+                };
+                Line::from(vec![
+                    Span::styled(if on { "▶ " } else { "  " }, name_st),
+                    Span::styled(name, name_st),
+                    Span::styled(
+                        if dir.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  {dir}")
+                        },
+                        dir_st,
+                    ),
+                ])
             })
             .collect();
         if lines.is_empty() {
@@ -221,6 +256,12 @@ impl Finder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_paths_keep_their_tail() {
+        assert_eq!(head_trunc("a/b/c/d", 20), "a/b/c/d");
+        assert_eq!(head_trunc("aaaa/bbbb/cccc", 8), "…bb/cccc");
+    }
 
     #[test]
     fn walks_all_roots_skips_junk_and_prefers_file_name_matches() {
