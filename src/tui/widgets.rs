@@ -164,7 +164,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     let (main, side, code_area) = if code_open {
         if wide {
             let [a, b] =
-                Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
                     .areas(body);
             (a, None, Some(b))
         } else {
@@ -1670,6 +1670,7 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ),
             ("Backspace", tr("volver", "back")),
             ("Enter", tr("abrir", "open")),
+            ("w", tr("ajuste de línea", "wrap")),
             ("↑↓ PgUp/Dn", "scroll"),
             ("[]", tr("panel", "pane")),
             ("c", tr("cerrar", "close")),

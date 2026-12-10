@@ -102,6 +102,8 @@ pub(super) struct Browser {
     head: Rect,
     body: Rect,
     gutter: usize,
+    text_w: usize,
+    wrap: bool,
 }
 
 fn is_ident(c: char) -> bool {
@@ -321,6 +323,27 @@ fn highlight(text: &str, width: usize, index: Option<&Index>, base: Style) -> Ve
     out
 }
 
+/// Splits styled spans into rows of at most `w` characters (always at least one row).
+fn split_spans(spans: Vec<Span<'static>>, w: usize) -> Vec<Vec<Span<'static>>> {
+    let mut rows = vec![vec![]];
+    let mut used = 0;
+    for sp in spans {
+        let mut chars = sp.content.chars().peekable();
+        while chars.peek().is_some() {
+            if used == w {
+                rows.push(vec![]);
+                used = 0;
+            }
+            let part: String = chars.by_ref().take(w - used).collect();
+            used += part.chars().count();
+            if let Some(r) = rows.last_mut() {
+                r.push(Span::styled(part, sp.style));
+            }
+        }
+    }
+    rows
+}
+
 impl Browser {
     pub(super) fn open(root: PathBuf) -> Self {
         let (tx, rx) = channel();
@@ -342,6 +365,8 @@ impl Browser {
             head: Rect::default(),
             body: Rect::default(),
             gutter: 0,
+            text_w: usize::MAX,
+            wrap: true,
         };
         let d = b.dir.clone();
         b.load_dir(d);
@@ -487,12 +512,23 @@ impl Browser {
 
     fn click_symbol(&mut self, col: u16, row: u16) {
         let Some(f) = &self.file else { return };
-        let line = f.top + (row - self.body.y) as usize;
+        let target = (row - self.body.y) as usize;
+        let mut acc = 0;
+        let mut hit = None;
+        for (n, l) in f.lines.iter().enumerate().skip(f.top) {
+            let r = self.rows_of(l);
+            if target < acc + r {
+                hit = Some((n, target - acc));
+                break;
+            }
+            acc += r;
+        }
         let c = (col - self.body.x) as usize;
-        let Some(text) = f.lines.get(line).filter(|_| c >= self.gutter) else {
+        let Some((line, sub)) = hit.filter(|_| c >= self.gutter) else {
             return;
         };
-        let Some(word) = word_at(text, c - self.gutter) else {
+        let wrapped = if self.wrap { sub * self.text_w } else { 0 };
+        let Some(word) = word_at(&f.lines[line], wrapped + c - self.gutter) else {
             return;
         };
         let Some(idx) = &self.index else {
@@ -536,6 +572,10 @@ impl Browser {
                     Key::Blur
                 }
             }
+            KeyCode::Char('w') if self.file.is_some() => {
+                self.wrap = !self.wrap;
+                Key::Handled
+            }
             KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h' | 'b') => {
                 if self.file.is_some() {
                     self.go_back();
@@ -552,6 +592,29 @@ impl Browser {
         }
     }
 
+    /// Screen rows `line` takes with the current wrap setting.
+    fn rows_of(&self, line: &str) -> usize {
+        if self.wrap {
+            line.chars().count().max(1).div_ceil(self.text_w.max(1))
+        } else {
+            1
+        }
+    }
+
+    /// Highest first line that still fills the viewport.
+    fn max_top(&self) -> usize {
+        let Some(f) = &self.file else { return 0 };
+        let h = self.body.height.max(1) as usize;
+        let mut rows = 0;
+        for (i, l) in f.lines.iter().enumerate().rev() {
+            rows += self.rows_of(l);
+            if rows >= h {
+                return i;
+            }
+        }
+        0
+    }
+
     pub(super) fn scroll(&mut self, delta: isize) {
         let step = |v: usize, max: usize| {
             if delta < 0 {
@@ -560,11 +623,8 @@ impl Browser {
                 v.saturating_add(delta as usize).min(max)
             }
         };
+        let max = self.max_top();
         if let Some(f) = &mut self.file {
-            let max = f
-                .lines
-                .len()
-                .saturating_sub(self.body.height.max(1) as usize);
             f.top = step(f.top, max);
         } else {
             self.sel = step(self.sel, self.entries.len().saturating_sub(1));
@@ -638,8 +698,13 @@ impl Browser {
             hint = tr("indexando…", "indexing…").into();
         }
         let msg_style = fg(c_attention());
+        if let Some(file) = &self.file {
+            self.gutter = file.lines.len().to_string().len() + 2;
+            self.text_w = w.saturating_sub(self.gutter).max(1);
+        }
+        let max_top = self.max_top();
         if let Some(file) = &mut self.file {
-            file.top = file.top.min(file.lines.len().saturating_sub(h.max(1)));
+            file.top = file.top.min(max_top);
         }
         let mut lines = vec![];
         let header;
@@ -659,10 +724,12 @@ impl Browser {
                 ),
                 Span::styled(format!("  {hint}"), msg_style),
             ]);
-            let gw = file.lines.len().to_string().len();
-            self.gutter = gw + 2;
-            let text_w = w.saturating_sub(self.gutter);
-            for (n, l) in file.lines.iter().enumerate().skip(file.top).take(h) {
+            let gw = self.gutter - 2;
+            let text_w = self.text_w;
+            for (n, l) in file.lines.iter().enumerate().skip(file.top) {
+                if lines.len() >= h {
+                    break;
+                }
                 let on = file.hl == Some(n);
                 let base = if on {
                     Style::new().fg(c_fg()).bg(c_surface())
@@ -671,12 +738,24 @@ impl Browser {
                 } else {
                     fg(c_fg())
                 };
-                let mut spans = vec![Span::styled(
-                    format!("{:>gw$}{} ", n + 1, if on { "▶" } else { " " }),
-                    fg(c_dim()),
-                )];
-                spans.extend(highlight(l, text_w, self.index.as_ref(), base));
-                lines.push(Line::from(spans));
+                let spans = highlight(l, usize::MAX, self.index.as_ref(), base);
+                let mut rows = split_spans(spans, text_w);
+                if !self.wrap {
+                    rows.truncate(1);
+                }
+                for (k, row) in rows.into_iter().enumerate() {
+                    if lines.len() >= h {
+                        break;
+                    }
+                    let num = if k == 0 {
+                        format!("{:>gw$}{} ", n + 1, if on { "▶" } else { " " })
+                    } else {
+                        " ".repeat(gw + 2)
+                    };
+                    let mut spans = vec![Span::styled(num, fg(c_dim()))];
+                    spans.extend(row);
+                    lines.push(Line::from(spans));
+                }
             }
         } else {
             let at = self.rel(&self.dir);
@@ -758,6 +837,39 @@ mod tests {
         assert_eq!(def_name("return compute(x);", "java"), None);
         assert_eq!(def_name("} else if (x) {", "java"), None);
         assert_eq!(def_name("let x = compute(1);", "rs"), None);
+    }
+
+    #[test]
+    fn splits_spans_into_rows() {
+        let sp = vec![Span::raw("abcd"), Span::raw("efg")];
+        let rows = split_spans(sp, 3);
+        let txt: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(txt, ["abc", "def", "g"]);
+        assert_eq!(split_spans(vec![], 3).len(), 1);
+    }
+
+    #[test]
+    fn click_on_wrapped_continuation_row_finds_symbol() {
+        let dir = std::env::temp_dir().join(format!("hive-wrap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = format!("// {}\nfn x() {{ helper(); }}\n", "z".repeat(60));
+        std::fs::write(dir.join("a.rs"), long).unwrap();
+        std::fs::write(dir.join("b.rs"), "pub fn helper() {}\n").unwrap();
+        let mut b = Browser::open(dir.clone());
+        b.index = Some(build_index(&dir));
+        b.rx = None;
+        b.show(dir.join("a.rs"));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12)).unwrap();
+        term.draw(|f| b.draw(f, f.area(), true)).unwrap();
+        // Width 40 → inner 38, gutter 3 → 35 text cols: the 63-char comment takes 2 rows,
+        // so `fn x() ...` starts on body row 2 and `helper` sits at text col 9.
+        let (x, y) = (b.body.x + b.gutter as u16 + 9, b.body.y + 2);
+        click(&mut b, x, y);
+        assert_eq!(b.file.as_ref().unwrap().path, dir.join("b.rs"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
