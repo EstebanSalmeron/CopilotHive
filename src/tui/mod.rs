@@ -2237,10 +2237,12 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
             let _ = tx.send((0, Msg::MonthUsage(map)));
         });
     }
+    let (splash_tx, splash_rx) = std::sync::mpsc::channel();
     {
         let tx = tx.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(tag) = crate::update::newer_release() {
+                let _ = splash_tx.send(tag.clone());
                 let _ = tx.send((0, Msg::NewVersion(tag)));
             }
         });
@@ -2302,7 +2304,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
     let r = match execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste) {
         Ok(()) => {
             let _guard = TermGuard;
-            let _ = splash::play(&mut term);
+            let _ = splash::play(&mut term, &splash_rx);
             event_loop(&mut term, &mut app, &mut rx).await
         }
         Err(e) => Err(e.into()),

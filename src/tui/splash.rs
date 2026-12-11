@@ -5,6 +5,7 @@ use anyhow::Result;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::style::{Color, Modifier, Style};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 type V3 = [f64; 3];
@@ -37,7 +38,7 @@ const HIVE_PATTERN: [&str; 5] = [
 const SWARM_DURATION: f64 = 6.5;
 const BANNER_TEXT: &str = "   By E.Salmeron and N.kruk   ";
 /// Simulated seconds shown: the swarm phase plus the locked-in HIVE with its banner.
-const END_T: f64 = 13.0;
+const END_T: f64 = 26.0;
 const DT: f64 = 0.095;
 const FRAME: Duration = Duration::from_millis(28);
 
@@ -274,7 +275,7 @@ impl Cam {
     }
 }
 
-fn render(a: &Anim, t: f64, w: usize, h: usize) -> Canvas {
+fn render(a: &Anim, t: f64, w: usize, h: usize, hint: Option<&str>) -> Canvas {
     let mut c = Canvas {
         w,
         h,
@@ -431,23 +432,48 @@ fn render(a: &Anim, t: f64, w: usize, h: usize) -> Canvas {
             }
         }
     }
+    if let Some(hint) = hint {
+        let text = format!(" {hint} ");
+        let len = text.chars().count();
+        if h > 0 && w > len {
+            let (x0, y) = ((w - len) / 2, h - 1);
+            for (i, ch) in text.chars().enumerate() {
+                c.ch[y * w + x0 + i] = ch;
+                c.col[y * w + x0 + i] = HIVE_EYE;
+            }
+        }
+    }
     c
 }
 
 /// Plays the animation; returns early on any key press.
-pub fn play(term: &mut DefaultTerminal) -> Result<()> {
+/// `update` delivers the newer release tag, if any, to advertise on the last row.
+pub fn play(term: &mut DefaultTerminal, update: &Receiver<String>) -> Result<()> {
     let size = term.size()?;
     if size.width < 40 || size.height < 14 {
         return Ok(());
     }
     let mut anim = Anim::new();
     let mut t = 0.0;
+    let mut hint = None;
     while t < END_T {
+        if let Ok(tag) = update.try_recv() {
+            hint = Some(tr_fmt!(
+                "Nueva versión {tag} disponible: pulsa Shift+U para actualizar",
+                "New version {tag} available: press Shift+U to update"
+            ));
+        }
         let start = Instant::now();
         anim.step(t);
         term.draw(|f| {
             let area = f.area();
-            let c = render(&anim, t, area.width as usize, area.height as usize);
+            let c = render(
+                &anim,
+                t,
+                area.width as usize,
+                area.height as usize,
+                hint.as_deref(),
+            );
             let buf = f.buffer_mut();
             for y in 0..c.h {
                 for x in 0..c.w {
@@ -498,8 +524,9 @@ mod tests {
             assert!(r.pos.iter().all(|c| c.is_finite()));
             assert!((r.pos[1] - hy).abs() < 1.0 && r.pos[0].abs() <= hx.abs() + 1.0);
         }
-        let c = render(&a, END_T - DT, 80, 24);
+        let c = render(&a, END_T - DT, 80, 24, Some("update hint"));
         let text: String = c.ch.iter().collect();
         assert!(text.contains("By E.Salmeron and N.kruk"));
+        assert!(text.contains("update hint"));
     }
 }
