@@ -291,8 +291,71 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "v",
             tr(
-                "vista Git: grafo de commits, diffs y workspaces (solo lectura)",
-                "Git view: commit graph, diffs and workspaces (read-only)",
+                "vista Git: grafo, diffs, workspaces; b = cambiar/crear rama",
+                "Git view: graph, diffs, workspaces; b = switch/create branch",
+            ),
+        ),
+        (
+            "D / /db",
+            tr(
+                "abre/cierra la consola SQL (postgres/mysql)",
+                "open/close the SQL console (postgres/mysql)",
+            ),
+        ),
+        (
+            "/db [@c] <pregunta>",
+            tr(
+                "el agente escribe el SQL (@c o @c:prod; @ = lista)",
+                "agent writes the SQL (@c or @c:prod; @ = picker)",
+            ),
+        ),
+        (
+            "DB · lista",
+            tr(
+                "Enter conectar/abrir · a añadir · d d borrar · x desconectar",
+                "Enter connect/open · a add · d d delete · x disconnect",
+            ),
+        ),
+        (
+            "DB · lista (2)",
+            tr(
+                "r refrescar · / filtrar tablas · y copiar · Tab consola",
+                "r refresh · / filter tables · y copy · Tab console",
+            ),
+        ),
+        (
+            "DB · consola",
+            tr(
+                "Enter ejecuta · Alt+Enter línea · ↑↓ PgUp/Dn · Ctrl+Y copia",
+                "Enter run · Alt+Enter newline · ↑↓ PgUp/Dn · Ctrl+Y copy",
+            ),
+        ),
+        (
+            "DB · resultados",
+            tr(
+                "↑↓ filas · ←→ columnas · y copiar · Tab lista",
+                "↑↓ rows · ←→ columns · y copy · Tab list",
+            ),
+        ),
+        (
+            "DB · general",
+            tr(
+                "Ctrl+C cancela · Esc vuelve · q cierra · prod pide y",
+                "Ctrl+C cancel · Esc back · q close · prod asks y to write",
+            ),
+        ),
+        (
+            "Ctrl+P",
+            tr(
+                "buscar archivo (difuso) en los proyectos de la sesión y abrirlo en el visor de código",
+                "fuzzy-find a file in the session's projects and open it in the code viewer",
+            ),
+        ),
+        (
+            "c",
+            tr(
+                "código (solo lectura) en lugar del dashboard: clic en un símbolo salta a su definición",
+                "code (read-only) in place of the dashboard: click a symbol to jump to its definition",
             ),
         ),
         (

@@ -1,3 +1,4 @@
+use anyhow::{Result, bail};
 use serde_json::Value;
 use std::process::Command;
 
@@ -8,6 +9,32 @@ fn parse(v: &str) -> Option<Vec<u64>> {
         .split('.')
         .map(|p| p.parse().ok())
         .collect()
+}
+
+const INSTALLER: &str = "https://github.com/EstebanSalmeron/CopilotHive/releases/latest/download/copilot-hive-installer";
+
+/// Runs the release installer, which replaces the installed binary; output is captured.
+pub fn install() -> Result<()> {
+    let out = if cfg!(windows) {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("irm {INSTALLER}.ps1 | iex"),
+            ])
+            .output()?
+    } else {
+        Command::new("sh")
+            .args([
+                "-c",
+                &format!("curl --proto '=https' --tlsv1.2 -LsSf {INSTALLER}.sh | sh"),
+            ])
+            .output()?
+    };
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
 }
 
 /// Returns the latest release tag if it is newer than this build.

@@ -5,10 +5,11 @@ use super::widgets::{block, centered};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Padding, Paragraph};
 
-const PAGES: usize = 7;
+const PAGES: usize = 8;
 
 pub struct Tour {
     page: usize,
@@ -32,7 +33,7 @@ impl Tour {
                 self.page + 1
             }
             KeyCode::Left | KeyCode::Char('h') => self.page.saturating_sub(1),
-            KeyCode::Char(c @ '1'..='7') => c as usize - '1' as usize,
+            KeyCode::Char(c @ '1'..='8') => c as usize - '1' as usize,
             _ => self.page,
         };
         if page != self.page {
@@ -295,6 +296,40 @@ fn slide(page: usize, t: u64) -> Slide {
             ],
             demo_models(t),
         ),
+        6 => (
+            tr("Navega el código sin salir", "Browse code without leaving"),
+            vec![
+                (
+                    "c",
+                    tr(
+                        "visor de código de solo lectura (70 % del ancho)",
+                        "read-only code viewer (70% of the width)",
+                    ),
+                ),
+                (
+                    "Ctrl+P",
+                    tr(
+                        "buscar un archivo (difuso) en los proyectos de la sesión",
+                        "fuzzy-find a file in the session's projects",
+                    ),
+                ),
+                (
+                    tr("clic", "click"),
+                    tr(
+                        "en un símbolo subrayado: ir a su definición",
+                        "on an underlined symbol: go to its definition",
+                    ),
+                ),
+                (
+                    "Backspace / w",
+                    tr(
+                        "volver atrás / ajuste de línea",
+                        "go back / toggle line wrap",
+                    ),
+                ),
+            ],
+            demo_code(t),
+        ),
         _ => (
             tr("Todo listo", "All set"),
             vec![
@@ -311,6 +346,39 @@ fn slide(page: usize, t: u64) -> Slide {
             demo_end(t),
         ),
     }
+}
+
+fn demo_code(t: u64) -> Vec<Line<'static>> {
+    let jumped = (t / 20) % 2 == 1;
+    let link = Style::new()
+        .fg(c_accent())
+        .add_modifier(Modifier::UNDERLINED);
+    if jumped {
+        return vec![
+            Line::styled(" ▸ src/util.rs", fg(c_dim())),
+            Line::from(vec![
+                Span::styled(" 12▶ ", fg(c_dim())),
+                Span::styled("fn helper() {}", bold(c_fg()).bg(c_surface())),
+            ]),
+            Line::styled(
+                tr("   definición encontrada", "   definition found"),
+                fg(c_ok()),
+            ),
+        ];
+    }
+    vec![
+        Line::styled(" ▸ src/main.rs", fg(c_dim())),
+        Line::from(vec![
+            Span::styled("  3  ", fg(c_dim())),
+            Span::styled("    ", fg(c_fg())),
+            Span::styled("helper", link),
+            Span::styled("();", fg(c_fg())),
+        ]),
+        Line::styled(
+            tr("   clic en el símbolo…", "   click the symbol…"),
+            fg(c_dim()),
+        ),
+    ]
 }
 
 fn demo_tabs(t: u64) -> Vec<Line<'static>> {
@@ -518,9 +586,9 @@ mod tests {
         assert_eq!(t.page, 0);
         assert!(!t.on_key(KeyCode::Char('4'), 5));
         assert_eq!((t.page, t.t0), (3, 5));
+        assert!(!t.on_key(KeyCode::Char('8'), 5));
+        assert_eq!(t.page, 7);
         assert!(!t.on_key(KeyCode::Char('7'), 5));
-        assert_eq!(t.page, 6);
-        assert!(!t.on_key(KeyCode::Char('6'), 5));
         assert!(!t.on_key(KeyCode::Right, 6));
         assert!(t.on_key(KeyCode::Enter, 7), "Enter on the last page closes");
         assert!(Tour::new(0).on_key(KeyCode::Esc, 0));

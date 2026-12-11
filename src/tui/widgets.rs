@@ -132,7 +132,11 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         .count();
     let (dash, help) = (app.dash, app.help);
     let modal_open = app.has_modal();
-    let side_lines = (dash == Dash::Side && area.width >= SIDEBAR_MIN_TOTAL).then(|| {
+    let code_open = app.git.is_none()
+        && dash != Dash::Full
+        && (app.tabs[app.current].code.is_some() || app.tabs[app.current].db.is_some());
+    let wide = area.width >= SIDEBAR_MIN_TOTAL;
+    let side_lines = (dash == Dash::Side && wide && !code_open).then(|| {
         let w = SIDEBAR_W as usize - 2;
         (
             sidebar_lines(app, w, tick),
@@ -159,12 +163,21 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     .areas(area);
     draw_tabs(app, f, tick, header);
     draw_info(&app.tabs[app.current], f, info, tick);
-    let (main, side) = if dash == Dash::Side && area.width >= SIDEBAR_MIN_TOTAL {
+    let (main, side, code_area) = if code_open {
+        if wide {
+            let [a, b] =
+                Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
+                    .areas(body);
+            (a, None, Some(b))
+        } else {
+            (Rect::default(), None, Some(body))
+        }
+    } else if dash == Dash::Side && wide {
         let [a, b] =
             Layout::horizontal([Constraint::Min(30), Constraint::Length(SIDEBAR_W)]).areas(body);
-        (a, Some(b))
+        (a, Some(b), None)
     } else {
-        (body, None)
+        (body, None, None)
     };
     let mut cursor = None;
     if let Some(g) = &mut app.git {
@@ -177,7 +190,14 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         dashboard::draw(&app.tabs[app.current], f, body.union(input), tick);
     } else {
         app.panes.clear();
-        app.panes.push((Pane::Transcript, main));
+        if main.width > 0 {
+            app.panes.push((Pane::Transcript, main));
+        }
+        if let Some(r) = code_area {
+            let db_open = app.tabs[app.current].db.is_some();
+            app.panes
+                .push((if db_open { Pane::Db } else { Pane::Code }, r));
+        }
         let side_parts = side.map(|s| {
             let (l, sub, m) = side_lines.unwrap_or_default();
             let (top, mid, bottom, hs, hm) = sidebar_layout(&sub, &m, s);
@@ -191,17 +211,27 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             (l, sub, m, top, mid, bottom, hs, hm)
         });
         if !app.panes.iter().any(|(p, _)| *p == app.focus) {
-            app.focus = Pane::Transcript;
+            app.focus = app.panes.first().map_or(Pane::Transcript, |(p, _)| *p);
         }
         let active = !app.tabs[app.current].typing && !modal_open;
         let focus = app.focus;
-        draw_transcript(
-            &mut app.tabs[app.current],
-            f,
-            main,
-            tick,
-            active && focus == Pane::Transcript,
-        );
+        if main.width > 0 {
+            draw_transcript(
+                &mut app.tabs[app.current],
+                f,
+                main,
+                tick,
+                active && focus == Pane::Transcript,
+            );
+        } else {
+            app.tabs[app.current].view = Rect::default();
+        }
+        if let (Some(r), Some(c)) = (code_area, &mut app.tabs[app.current].code) {
+            c.draw(f, r, active && focus == Pane::Code);
+        }
+        if let (Some(r), Some(d)) = (code_area, &mut app.tabs[app.current].db) {
+            d.draw(f, r, active && focus == Pane::Db);
+        }
         if let Some((l, sub, m, top, mid, bottom, hs, hm)) = side_parts {
             let t = &mut app.tabs[app.current];
             draw_sidebar(
@@ -272,6 +302,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     }
     if let Some(m) = &app.multi {
         m.draw(f, area);
+    }
+    if let Some(fd) = &mut app.finder {
+        fd.draw(f, area);
     }
     if let Some(j) = &app.jump {
         j.draw(f, area);
@@ -602,7 +635,14 @@ fn logo() -> Vec<Line<'static>> {
         "█ █  ███   █   ███",
     ];
     const SIDE: [&str; 5] = ["⬢⬡⬢⬡ ", "⬡⬢⬡⬢ ", "⬢⬡⬢⬡ ", "⬡⬢⬡⬢ ", "⬢⬡⬢⬡ "];
-    let tag = ["", "C O P I L O T", "─────────────", "multi-agent", ""];
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let tag = [
+        "",
+        "C O P I L O T",
+        "─────────────",
+        "multi-agent",
+        version.as_str(),
+    ];
     (0..5)
         .map(|i| {
             Line::from(vec![
@@ -1631,10 +1671,27 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("↑↓/jk", tr("navegar", "navigate")),
             ("[]/hl", "panel"),
             ("a", tr("todas/HEAD", "all/HEAD")),
+            ("b", tr("ramas", "branches")),
             ("r", tr("refrescar", "refresh")),
             ("v/Esc", tr("cerrar", "close")),
             ("Tab", tr("proyecto", "project")),
             ("?", tr("ayuda", "help")),
+        ])
+    } else if let (Pane::Db, Some(d), false) = (app.focus, &t.db, t.typing) {
+        hints(&d.hints())
+    } else if app.focus == Pane::Code && t.code.is_some() && !t.typing {
+        hints(&[
+            (
+                tr("clic", "click"),
+                tr("ir a definición", "go to definition"),
+            ),
+            ("Backspace", tr("volver", "back")),
+            ("Enter", tr("abrir", "open")),
+            ("w", tr("ajuste de línea", "wrap")),
+            ("↑↓ PgUp/Dn", "scroll"),
+            ("[]", tr("panel", "pane")),
+            ("c", tr("cerrar", "close")),
+            ("Tab", tr("proyecto", "project")),
         ])
     } else if t.typing {
         hints(&[
@@ -1655,17 +1712,27 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("?", tr("ayuda", "help")),
         ])
     } else {
-        let mut h = vec![
+        let upd = match (&app.new_version, app.updating) {
+            (_, true) => Some(tr("actualizando…", "updating…").to_string()),
+            (Some(v), false) => Some(format!("{} {v}", tr("actualizar a", "update to"))),
+            _ => None,
+        };
+        let mut h = vec![];
+        if let Some(u) = &upd {
+            h.push(("U", u.as_str()));
+        }
+        h.extend([
             ("Enter", tr("escribir", "type")),
             ("↑↓ PgUp/Dn", "scroll"),
             ("Tab", tr("proyecto", "project")),
-        ];
+        ]);
         if grouped {
             h.push(("{ }", tr("grupo", "group")));
         }
         h.extend([
             ("g", tr("multi-sesión", "multi-session")),
             ("d", "dashboard"),
+            ("c", tr("código", "code")),
             ("/", tr("buscar", "find")),
             ("o", tr("abrir", "open")),
             ("S", tr("ajustes", "settings")),

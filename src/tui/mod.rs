@@ -6,9 +6,13 @@ macro_rules! tr_fmt {
     };
 }
 
+mod branch;
 mod clipboard;
+mod code;
 mod dashboard;
+mod dbpanel;
 mod elicit;
+mod finder;
 mod git;
 mod gitbranch;
 mod history;
@@ -23,6 +27,7 @@ mod prompts;
 mod session;
 mod settings;
 mod splash;
+mod syntax;
 mod theme;
 mod tour;
 mod widgets;
@@ -59,6 +64,8 @@ enum Msg {
     Session(String),
     Done(String),
     Warn(String),
+    NewVersion(String),
+    Updated(Result<(), String>),
     Failed(String),
     History(history::Loaded),
     Open(open::Loaded),
@@ -188,6 +195,11 @@ struct Tab {
     extra_dirs: Vec<String>,
     /// Set while a lazy tab has not started its session yet.
     pending: Option<session::Pending>,
+    /// Read-only code browser shown in place of the sidebar.
+    code: Option<code::Browser>,
+    db: Option<dbpanel::Panel>,
+    /// A `/db <question>` prompt is in flight; its SQL reply goes to the DB console.
+    db_wait: bool,
 }
 
 impl Drop for Tab {
@@ -269,6 +281,9 @@ impl Tab {
             group: None,
             extra_dirs: vec![],
             pending: None,
+            code: None,
+            db: None,
+            db_wait: false,
         }
     }
 
@@ -411,6 +426,17 @@ impl Tab {
         }
     }
 
+    /// Sends `full` to the agent but shows only `shown` in the transcript.
+    fn send_hidden(&mut self, shown: String, full: String) -> bool {
+        if self.prompts.send((full, vec![])).is_err() {
+            return false;
+        }
+        self.push(Item::User(shown));
+        self.busy = true;
+        self.scroll.off = 0;
+        true
+    }
+
     fn needs_attention(&self) -> bool {
         self.perm.is_some() || self.elicit.is_some()
     }
@@ -445,6 +471,8 @@ enum Pane {
     Dashboard,
     Subagents,
     Mcp,
+    Code,
+    Db,
 }
 
 /// Top-down scroll state for a sidebar box (0 = top).
@@ -499,6 +527,9 @@ struct Selector {
 }
 
 pub struct App {
+    /// Newer release tag found at startup (`U` installs it).
+    new_version: Option<String>,
+    updating: bool,
     tabs: Vec<Tab>,
     next_id: usize,
     current: usize,
@@ -519,6 +550,7 @@ pub struct App {
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
     jump: Option<jump::Jump>,
+    finder: Option<finder::Finder>,
     /// Tab that was current when the (empty) custom group was selected; see `custom_empty`.
     empty_view: Option<usize>,
     /// Number of sessions in sessions.toml, shown on the custom group chip.
@@ -550,6 +582,32 @@ impl App {
     }
 
     fn on_msg(&mut self, id: usize, m: Msg) {
+        match m {
+            Msg::NewVersion(tag) => {
+                self.new_version = Some(tag);
+            }
+            Msg::Updated(r) => {
+                self.updating = false;
+                let text = match r {
+                    Ok(()) => settings::tr(
+                        "actualizado: reinicia copilot-hive para usar la nueva versión",
+                        "updated: restart copilot-hive to use the new version",
+                    )
+                    .to_string(),
+                    Err(e) => format!(
+                        "{}: {e}",
+                        settings::tr("fallo al actualizar", "update failed")
+                    ),
+                };
+                if let Some(t) = self.tabs.get_mut(self.current) {
+                    t.push(Item::Note(text));
+                }
+            }
+            m => self.on_msg_tab(id, m),
+        }
+    }
+
+    fn on_msg_tab(&mut self, id: usize, m: Msg) {
         if let Msg::MonthUsage(map) = m {
             for (sid, n) in map {
                 self.record_month(sid, n);
@@ -610,6 +668,19 @@ impl App {
                 self.record_month(s, n);
             }
             Msg::Done(reason) => {
+                if std::mem::take(&mut t.db_wait)
+                    && reason != "cancelled"
+                    && let Some(d) = &mut t.db
+                {
+                    let sql = t.items.iter().rev().find_map(|i| match i {
+                        Item::Agent(a) => crate::db::extract_sql(a),
+                        _ => None,
+                    });
+                    match sql {
+                        Some(sql) => d.suggest(&sql),
+                        None => d.note_error("the agent did not return a SQL block"),
+                    }
+                }
                 t.busy = false;
                 t.perm = None;
                 t.elicit = None;
@@ -626,12 +697,26 @@ impl App {
                 t.perm = None;
                 t.elicit = None;
             }
-            Msg::History(_) | Msg::Open(_) | Msg::Git(_) | Msg::MonthUsage(_) => {}
+            Msg::History(_)
+            | Msg::Open(_)
+            | Msg::Git(_)
+            | Msg::MonthUsage(_)
+            | Msg::NewVersion(_)
+            | Msg::Updated(_) => {}
         }
     }
 
     fn animating(&self) -> bool {
         self.git.as_ref().is_some_and(git::View::loading)
+            || self.finder.as_ref().is_some_and(finder::Finder::loading)
+            || self.tabs[self.current]
+                .code
+                .as_ref()
+                .is_some_and(code::Browser::indexing)
+            || self.tabs[self.current]
+                .db
+                .as_ref()
+                .is_some_and(dbpanel::Panel::busy)
             || self
                 .tabs
                 .iter()
@@ -649,12 +734,13 @@ impl App {
             || self.mcp.is_some()
             || self.multi.is_some()
             || self.jump.is_some()
+            || self.finder.is_some()
             || self.prompts.is_some()
             || self.tabs[self.current].needs_attention()
     }
 
     fn cycle_focus(&mut self, delta: isize) {
-        if self.dash != Dash::Side || self.panes.len() < 2 {
+        if self.dash == Dash::Full || self.panes.len() < 2 {
             return;
         }
         let i = self
@@ -677,7 +763,7 @@ impl App {
 
     fn side_scroll_mut(&mut self, pane: Pane) -> Option<&mut SideScroll> {
         match pane {
-            Pane::Transcript => None,
+            Pane::Transcript | Pane::Code | Pane::Db => None,
             Pane::Dashboard => Some(&mut self.dash_scroll),
             Pane::Subagents => Some(&mut self.tabs[self.current].sub_scroll),
             Pane::Mcp => Some(&mut self.tabs[self.current].mcp_scroll),
@@ -685,6 +771,18 @@ impl App {
     }
 
     fn scroll_pane(&mut self, pane: Pane, delta: isize) {
+        if pane == Pane::Db {
+            if let Some(d) = &mut self.tabs[self.current].db {
+                d.scroll(delta);
+            }
+            return;
+        }
+        if pane == Pane::Code {
+            if let Some(c) = &mut self.tabs[self.current].code {
+                c.scroll(delta);
+            }
+            return;
+        }
         if let Some(s) = self.side_scroll_mut(pane) {
             if delta < 0 {
                 s.up(delta.unsigned_abs());
@@ -702,6 +800,16 @@ impl App {
     }
 
     fn scroll_pane_page(&mut self, pane: Pane, up: bool) {
+        if pane == Pane::Db {
+            return self.scroll_pane(pane, if up { -10 } else { 10 });
+        }
+        if pane == Pane::Code {
+            let step = self.tabs[self.current]
+                .code
+                .as_ref()
+                .map_or(1, |c| c.page()) as isize;
+            return self.scroll_pane(pane, if up { -step } else { step });
+        }
         let step = match self.side_scroll_mut(pane) {
             Some(s) => s.page(),
             None => self.tabs[self.current].scroll.page(),
@@ -710,6 +818,18 @@ impl App {
     }
 
     fn scroll_pane_edge(&mut self, pane: Pane, top: bool) {
+        if pane == Pane::Db {
+            if let Some(d) = &mut self.tabs[self.current].db {
+                d.edge(top);
+            }
+            return;
+        }
+        if pane == Pane::Code {
+            if let Some(c) = &mut self.tabs[self.current].code {
+                c.edge(top);
+            }
+            return;
+        }
         if let Some(s) = self.side_scroll_mut(pane) {
             s.off = if top { 0 } else { s.max };
         } else {
@@ -731,6 +851,36 @@ impl App {
             let (dirty, act) = g.on_mouse(m);
             self.handle_git_action(act);
             return dirty;
+        }
+        if matches!(
+            m.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && self.pane_at(m.column, m.row) == Some(Pane::Code)
+        {
+            let t = &mut self.tabs[self.current];
+            t.sel = None;
+            t.typing = false;
+            self.focus = Pane::Code;
+            if let Some(c) = &mut t.code {
+                c.on_mouse(m);
+            }
+            return true;
+        }
+        if matches!(
+            m.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && self.pane_at(m.column, m.row) == Some(Pane::Db)
+        {
+            let t = &mut self.tabs[self.current];
+            t.sel = None;
+            t.typing = false;
+            self.focus = Pane::Db;
+            match m.kind {
+                MouseEventKind::ScrollUp => self.scroll_pane(Pane::Db, -3),
+                MouseEventKind::ScrollDown => self.scroll_pane(Pane::Db, 3),
+                _ => {}
+            }
+            return true;
         }
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -868,6 +1018,7 @@ impl App {
             || self.git.is_some()
             || self.history.is_some()
             || self.jump.is_some()
+            || self.finder.is_some()
             || self.multi.is_some()
             || self.custom_empty()
         {
@@ -882,6 +1033,12 @@ impl App {
         }
         if let Some(el) = &mut t.elicit {
             return el.on_paste(text);
+        }
+        if self.focus == Pane::Db
+            && !t.typing
+            && let Some(d) = &mut t.db
+        {
+            return d.on_paste(text);
         }
         let clean = clipboard::sanitize(text);
         if clean.is_empty() {
@@ -988,6 +1145,17 @@ impl App {
                 mcp::Action::Apply => {
                     self.mcp = None;
                     self.restart_current(false);
+                }
+            }
+            return false;
+        }
+        if let Some(fd) = &mut self.finder {
+            match fd.on_key(code) {
+                finder::Action::None => {}
+                finder::Action::Close => self.finder = None,
+                finder::Action::Open(root, path) => {
+                    self.finder = None;
+                    self.show_in_code(root, path);
                 }
             }
             return false;
@@ -1102,7 +1270,29 @@ impl App {
         let ctrl = mods.contains(KeyModifiers::CONTROL);
         let alt = mods.contains(KeyModifiers::ALT);
         let t = &mut self.tabs[self.current];
+        if self.focus == Pane::Db
+            && !t.typing
+            && t.perm.is_none()
+            && t.elicit.is_none()
+            && let Some(d) = &mut t.db
+        {
+            match d.on_key(code, mods) {
+                dbpanel::Key::Handled => return false,
+                dbpanel::Key::Blur => {
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                dbpanel::Key::Close => {
+                    t.db = None;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                dbpanel::Key::Unhandled => {}
+            }
+        }
         match code {
+            KeyCode::Tab | KeyCode::BackTab
+                if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
             KeyCode::Tab => return self.switch_by(1),
             KeyCode::BackTab => return self.switch_by(-1),
             KeyCode::Char('c') if ctrl => {
@@ -1143,7 +1333,16 @@ impl App {
             return false;
         }
         if self.git.is_some() {
+            let picking = self.git.as_ref().is_some_and(git::View::picker_open);
             match code {
+                _ if picking => {
+                    let act = self
+                        .git
+                        .as_mut()
+                        .map_or(git::Action::None, |g| g.on_key(code));
+                    self.handle_git_action(act);
+                    return false;
+                }
                 KeyCode::Char('}') => return self.switch_group(1),
                 KeyCode::Char('{') => return self.switch_group(-1),
                 KeyCode::Char('`' | '§') => {
@@ -1189,6 +1388,31 @@ impl App {
                 }
             }
         }
+        if ctrl && code == KeyCode::Char('p') {
+            self.open_finder();
+            return false;
+        }
+        if self.focus == Pane::Code && !t.typing {
+            match code {
+                KeyCode::Char('c') => {
+                    t.code = None;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                _ => {
+                    if let Some(c) = &mut t.code {
+                        match c.on_key(code) {
+                            code::Key::Handled => return false,
+                            code::Key::Blur => {
+                                self.focus = Pane::Transcript;
+                                return false;
+                            }
+                            code::Key::Unhandled => {}
+                        }
+                    }
+                }
+            }
+        }
         let scroll_target = if t.typing {
             Pane::Transcript
         } else {
@@ -1208,6 +1432,24 @@ impl App {
                     t.editor.insert('\n')
                 }
                 KeyCode::Enter => match t.editor.text.trim() {
+                    q if q.starts_with("/db ") => {
+                        let rest = q[4..].trim();
+                        let (spec, question) = match rest.strip_prefix('@') {
+                            Some(r) => {
+                                let (n, q) = r.split_once(char::is_whitespace).unwrap_or((r, ""));
+                                (Some(n.to_string()), q.trim().to_string())
+                            }
+                            None => (None, rest.to_string()),
+                        };
+                        t.editor.take();
+                        t.typing = false;
+                        self.ask_db(spec, question);
+                    }
+                    "/db" => {
+                        t.editor.take();
+                        t.typing = false;
+                        self.open_db();
+                    }
                     "/clear" | "/restart" => {
                         let fresh = t.editor.text.trim() == "/clear";
                         t.editor.take();
@@ -1268,6 +1510,13 @@ impl App {
             )),
             KeyCode::Char('x') if t.working() => self.confirm = Some(Confirm::CloseTab),
             KeyCode::Char('x') => self.close_current(),
+            KeyCode::Char('D') => self.open_db(),
+            KeyCode::Char('d') if t.code.is_some() || t.db.is_some() => {
+                t.code = None;
+                t.db = None;
+                self.dash = Dash::Side;
+                self.focus = Pane::Transcript;
+            }
             KeyCode::Char('d') => {
                 self.dash = match self.dash {
                     Dash::Side | Dash::Full => Dash::Hidden,
@@ -1275,6 +1524,19 @@ impl App {
                 };
                 if self.dash != Dash::Side {
                     self.focus = Pane::Transcript;
+                }
+            }
+            KeyCode::Char('c') => {
+                if t.code.is_some() {
+                    t.code = None;
+                    self.focus = Pane::Transcript;
+                } else {
+                    t.db = None;
+                    t.code = Some(code::Browser::open(std::path::PathBuf::from(&t.cwd)));
+                    self.focus = Pane::Code;
+                    if self.dash == Dash::Full {
+                        self.dash = Dash::Side;
+                    }
                 }
             }
             KeyCode::Char('s') => {
@@ -1310,6 +1572,7 @@ impl App {
                 spawn_read_dir(req, dir, false, &self.tx);
             }
             KeyCode::Char('H') => self.open_history(),
+            KeyCode::Char('U') => self.start_update(),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('C') => self.confirm = Some(Confirm::Clear),
             KeyCode::Char('R') => self.confirm = Some(Confirm::Restart),
@@ -1451,6 +1714,104 @@ impl App {
             .collect()
     }
 
+    fn open_finder(&mut self) {
+        let dirs = Self::tab_dirs(&self.tabs[self.current]);
+        self.finder = Some(finder::Finder::new(dirs));
+    }
+
+    /// Shows `path` in the current tab's code browser, rooted at the project `root` it belongs to.
+    fn show_in_code(&mut self, root: PathBuf, path: PathBuf) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let t = &mut self.tabs[self.current];
+        t.db = None;
+        if t.code.as_ref().is_none_or(|c| c.root() != root) {
+            t.code = Some(code::Browser::open(root));
+        }
+        if let Some(c) = &mut t.code {
+            c.show(path);
+        }
+        t.typing = false;
+        self.focus = Pane::Code;
+    }
+
+    /// Projects whose DB connections a tab shows: itself, or every member of a group session
+    /// (its folders matched to the single-project tabs, else named after the folder).
+    fn db_projects(&self, i: usize) -> Vec<String> {
+        let t = &self.tabs[i];
+        if t.extra_dirs.is_empty() {
+            return vec![t.name.clone()];
+        }
+        let mut out: Vec<String> = vec![];
+        for dir in Self::tab_dirs(t) {
+            let dir = dir.to_string_lossy().into_owned();
+            let name = self
+                .tabs
+                .iter()
+                .find(|o| o.extra_dirs.is_empty() && o.cwd == dir)
+                .map(|o| o.name.clone())
+                .or_else(|| {
+                    std::path::Path::new(&dir)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                });
+            if let Some(n) = name.filter(|n| !out.contains(n)) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    /// `/db [@conn] <question>`: opens the console on that connection (default: first dev; `@` alone
+    /// lists them) and has the agent write the SQL.
+    fn ask_db(&mut self, spec: Option<String>, question: String) {
+        if self.tabs[self.current].db.is_none() {
+            self.open_db();
+        } else {
+            self.focus = Pane::Db;
+        }
+        let t = &mut self.tabs[self.current];
+        let Some(d) = &mut t.db else { return };
+        let question = Some(question).filter(|q| !q.is_empty());
+        if let Err(e) = d.ask(spec.as_deref(), question) {
+            t.push(Item::Note(format!("/db: {e}")));
+        }
+    }
+
+    /// Hands queued `/db` questions to the agent once their connection is ready.
+    fn poll_db(&mut self) {
+        for t in &mut self.tabs {
+            let Some(d) = &mut t.db else { continue };
+            if let Some((shown, full)) = d.tick()
+                && !t.db_wait
+                && t.send_hidden(shown, full)
+            {
+                t.db_wait = true;
+            }
+        }
+    }
+
+    /// Toggles the DB console in the right-hand panel (replaces the code browser).
+    fn open_db(&mut self) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let projects = self.db_projects(self.current);
+        let t = &mut self.tabs[self.current];
+        if t.db.is_some() {
+            t.db = None;
+            self.focus = Pane::Transcript;
+            return;
+        }
+        t.code = None;
+        t.typing = false;
+        t.db = Some(dbpanel::Panel::open(projects));
+        self.focus = Pane::Db;
+    }
+
     /// Opens the read-only Git view for the current tab's folder(s).
     fn open_git(&mut self) {
         if self.dash == Dash::Full {
@@ -1524,10 +1885,47 @@ impl App {
                     });
                 }
             }
+            git::Action::ListBranches { root } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let res = branch::list_blocking(&root);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Branches(res))));
+                    });
+                }
+            }
+            git::Action::Switch { root, name, create } => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    rt.spawn_blocking(move || {
+                        let res = branch::switch_blocking(&root, &name, create);
+                        let _ = tx.send((0, Msg::Git(git::Loaded::Switched(res))));
+                    });
+                }
+            }
         }
     }
 
     /// Opens the past-sessions list for the current tab's folder.
+    fn start_update(&mut self) {
+        let note = if self.updating {
+            settings::tr("actualización en curso…", "update already running")
+        } else if self.new_version.is_none() {
+            settings::tr("ya tienes la última versión", "already up to date")
+        } else {
+            self.updating = true;
+            let tx = self.tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let r = crate::update::install().map_err(|e| format!("{e:#}"));
+                let _ = tx.send((0, Msg::Updated(r)));
+            });
+            settings::tr("actualizando…", "updating…")
+        };
+        if let Some(t) = self.tabs.get_mut(self.current) {
+            t.push(Item::Note(note.into()));
+        }
+    }
+
     fn open_history(&mut self) {
         self.open_history_of(None);
     }
@@ -1843,17 +2241,13 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         let tx = tx.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(tag) = crate::update::newer_release() {
-                let _ = tx.send((
-                    0,
-                    Msg::Warn(format!(
-                        "{} {tag}: https://github.com/EstebanSalmeron/CopilotHive/releases/latest",
-                        settings::tr("nueva versión disponible", "new version available")
-                    )),
-                ));
+                let _ = tx.send((0, Msg::NewVersion(tag)));
             }
         });
     }
     let mut app = App {
+        new_version: None,
+        updating: false,
         saved_n: multi::load().len(),
         next_id: tabs.len(),
         recent: tabs.get(focus).map(|t| vec![t.id]).unwrap_or_default(),
@@ -1874,6 +2268,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         mcp: None,
         multi: None,
         jump: None,
+        finder: None,
         empty_view: None,
         prompts: None,
         month_label: month.label,
@@ -1970,6 +2365,7 @@ async fn event_loop(
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             app.tick += 1;
+            app.poll_db();
             if app.tick.is_multiple_of(10) {
                 dirty |= app.refresh_branches();
             }
@@ -2016,6 +2412,8 @@ mod tests {
         tabs.iter_mut().enumerate().for_each(|(i, t)| t.id = i);
         App {
             saved_n: 0,
+            new_version: None,
+            updating: false,
             next_id: tabs.len(),
             recent: tabs.first().map(|t| vec![t.id]).unwrap_or_default(),
             tabs,
@@ -2035,6 +2433,7 @@ mod tests {
             mcp: None,
             multi: None,
             jump: None,
+            finder: None,
             empty_view: None,
             prompts: None,
             month_label: crate::history::current_month().label,
@@ -2321,6 +2720,18 @@ mod tests {
     }
 
     #[test]
+    fn group_session_aggregates_member_projects_for_db() {
+        let mut ts: Vec<Tab> = ["a", "b", "g"].iter().map(|n| tab(n)).collect();
+        for (t, d) in ts.iter_mut().zip(["/w/a", "/w/b", "/w/a"]) {
+            t.cwd = d.into();
+        }
+        ts[2].extra_dirs = vec!["/w/b".into(), "/w/unknown".into()];
+        let a = app(ts);
+        assert_eq!(a.db_projects(0), ["a"]);
+        assert_eq!(a.db_projects(2), ["a", "b", "unknown"]);
+    }
+
+    #[test]
     fn prompts_modal_saves_draft_and_applies_to_editor() {
         let mut a = app(vec![tab("a"), tab("b")]);
         // Type a draft in tab a and press Ctrl+S
@@ -2408,6 +2819,23 @@ mod tests {
     }
 
     #[test]
+    fn tab_moves_between_elicit_fields() {
+        let mut a = app(vec![tab("a"), tab("b")]);
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.on_msg(
+            0,
+            Msg::Elicit(Elicit {
+                params: serde_json::json!({"message":"Q","requestedSchema":{"type":"object","properties":{
+                    "a":{"type":"string","enum":["X","Y"]},"b":{"type":"string"}}}}),
+                reply,
+            }),
+        );
+        a.on_key(key(KeyCode::Tab));
+        assert_eq!(a.current, 0);
+        assert_eq!(a.tabs[0].elicit.as_ref().map(|e| e.focus_idx()), Some(1));
+    }
+
+    #[test]
     fn month_usage_merges_live_without_double_counting_and_survives_close() {
         let mut a = app(vec![tab("a"), tab("b")]);
         assert!(!a.month_loaded);
@@ -2477,6 +2905,23 @@ mod tests {
         assert!((a.month_credits() - 2.7).abs() < 1e-9);
         a.on_msg(tid, Msg::Lines(vec![u(&cur_ts, 1_500_000_000)]));
         assert!((a.month_credits() - 3.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ctrl_p_opens_finder_and_select_opens_code() {
+        let mut t = tab("a");
+        t.cwd = "/tmp".into();
+        let mut a = app(vec![t]);
+        a.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(a.finder.is_some());
+        a.finder = None;
+        let dir = std::env::temp_dir().join(format!("hive-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.rs"), "fn f() {}\n").unwrap();
+        a.show_in_code(dir.clone(), dir.join("f.rs"));
+        assert_eq!(a.focus, Pane::Code);
+        assert!(a.tabs[0].code.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

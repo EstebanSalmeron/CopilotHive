@@ -1,6 +1,7 @@
 mod acp;
 mod agents;
 mod config;
+mod db;
 mod events;
 mod history;
 mod tui;
@@ -16,7 +17,7 @@ one lists the files in the top-level directory, the other lists the files under 
 Then summarize both results in one line.";
 
 const TIMEOUT: Duration = Duration::from_secs(300);
-const USAGE: &str = "usage: copilot-hive tui [--config FILE] [--here]\n       copilot-hive spike [--cwd DIR] [--out FILE] [PROMPT]";
+const USAGE: &str = "usage: copilot-hive tui [--config FILE] [--here]\n       copilot-hive update\n       copilot-hive spike [--cwd DIR] [--out FILE] [PROMPT]";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -47,6 +48,20 @@ async fn main() -> Result<()> {
                 0
             };
             tui::run(projects, focus, lazy).await
+        }
+        Some("--version" | "-V") => {
+            println!("copilot-hive {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("update") => {
+            if let Some(tag) = update::newer_release() {
+                println!("updating to {tag}...");
+                update::install()?;
+                println!("done");
+            } else {
+                println!("already up to date");
+            }
+            Ok(())
         }
         Some("spike") => spike(args).await,
         _ => bail!(USAGE),

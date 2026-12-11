@@ -83,6 +83,16 @@ impl Prompt {
         }
     }
 
+    /// Several fields: Tab/Shift+Tab move between them instead of switching project tabs.
+    #[cfg(test)]
+    pub(super) fn focus_idx(&self) -> usize {
+        self.focus
+    }
+
+    pub(super) fn is_form(&self) -> bool {
+        self.fields.len() > 1
+    }
+
     pub(super) fn wants_text(&self) -> bool {
         matches!(
             self.fields.get(self.focus).map(|f| &f.kind),
@@ -122,7 +132,7 @@ impl Prompt {
                 return Action::None;
             }
             KeyCode::Enter => {
-                if self.focus + 1 < self.fields.len() && self.wants_text() {
+                if self.focus + 1 < self.fields.len() {
                     self.focus += 1;
                     return Action::None;
                 }
@@ -248,9 +258,11 @@ impl Prompt {
         lines.push(Line::default());
 
         let mut cursor_rel: Option<(usize, usize)> = None;
+        let mut active_span = (0, 0);
         let show_labels = self.fields.len() > 1;
         for (fi, field) in self.fields.iter().enumerate() {
             let active = fi == self.focus;
+            let field_start = lines.len();
             if show_labels {
                 let st = if active {
                     bold(c_accent())
@@ -309,6 +321,9 @@ impl Prompt {
                     }
                 }
             }
+            if active {
+                active_span = (field_start, lines.len());
+            }
             lines.push(Line::default());
         }
 
@@ -317,8 +332,8 @@ impl Prompt {
         }
         let hint = if self.fields.len() > 1 {
             tr(
-                "Tab cambiar campo · Enter responder · Esc cancelar",
-                "Tab next field · Enter submit · Esc cancel",
+                "Tab/Enter siguiente campo (Enter en el último responde) · ↑↓ elegir · Esc cancelar",
+                "Tab/Enter next field (Enter on the last submits) · ↑↓ pick · Esc cancel",
             )
         } else if self.wants_text() {
             tr(
@@ -352,9 +367,12 @@ impl Prompt {
             r.width.saturating_sub(4),
             r.height.saturating_sub(2),
         );
+        // Keep the focused field on screen when the form is taller than the terminal.
+        let visible = inner.height as usize;
+        let off = active_span.1.saturating_sub(visible).min(active_span.0);
         f.render_widget(Clear, r);
         f.render_widget(
-            Paragraph::new(lines).block(
+            Paragraph::new(lines).scroll((off as u16, 0)).block(
                 block(
                     Line::styled(
                         tr_fmt!(" ? Pregunta · {} ", " ? Question · {} ", tab_name),
@@ -367,7 +385,7 @@ impl Prompt {
             r,
         );
         cursor_rel.and_then(|(row, col)| {
-            let row = u16::try_from(row).ok()?;
+            let row = u16::try_from(row.checked_sub(off)?).ok()?;
             let col = u16::try_from(col).ok()?;
             (row < inner.height).then_some((inner.x + col, inner.y + row))
         })
@@ -469,6 +487,31 @@ mod tests {
     }
 
     #[test]
+    fn tall_form_scrolls_to_the_focused_field() {
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        let mut p = Prompt::new(crate::acp::Elicit {
+            params: json!({"message":"Setup","requestedSchema":{"type":"object","properties":{
+                "a":{"title":"FIRST","type":"string","enum":["A1","A2","A3","A4"]},
+                "b":{"title":"SECOND","type":"string","enum":["B1","B2","B3","B4"]},
+                "c":{"title":"THIRD","type":"string","enum":["C1","C2","C3","C4"]}}}}),
+            reply,
+        });
+        let shown = |p: &Prompt| {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+            term.draw(|f| {
+                p.draw("t", f, f.area(), 0, 0);
+            })
+            .unwrap();
+            format!("{}", term.backend())
+        };
+        p.on_key(key(KeyCode::Tab));
+        p.on_key(key(KeyCode::Tab));
+        let out = shown(&p);
+        assert!(out.contains("THIRD") && out.contains("C4"), "{out}");
+    }
+
+    #[test]
     fn choice_picks_option_and_sends_accept_content() {
         let (reply, mut rx) = oneshot::channel();
         let mut p = Prompt::new(Elicit {
@@ -525,5 +568,40 @@ mod tests {
         assert!(matches!(p2.on_key(key(KeyCode::Esc)), Action::Cancel));
         drop(p2);
         assert!(rx2.blocking_recv().is_err());
+    }
+
+    #[test]
+    fn multi_field_form_advances_with_enter_and_tab_before_submitting() {
+        let (reply, mut rx) = oneshot::channel();
+        let mut p = Prompt::new(Elicit {
+            params: json!({
+                "mode": "form",
+                "message": "Setup",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "string", "enum": ["X", "Y"]},
+                        "b": {"type": "string"},
+                        "c": {"type": "string", "enum": ["P", "Q"]}
+                    }
+                }
+            }),
+            reply,
+        });
+        assert!(p.is_form());
+        p.on_key(key(KeyCode::Char('2')));
+        assert!(matches!(p.on_key(key(KeyCode::Enter)), Action::None));
+        assert_eq!(p.focus, 1);
+        p.on_paste("hello");
+        assert!(matches!(p.on_key(key(KeyCode::Tab)), Action::None));
+        assert_eq!(p.focus, 2);
+        p.on_key(key(KeyCode::BackTab));
+        assert_eq!(p.focus, 1);
+        p.on_key(key(KeyCode::Enter));
+        assert!(matches!(p.on_key(key(KeyCode::Enter)), Action::Submit(_)));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Some(json!({"a": "Y", "b": "hello", "c": "P"}))
+        );
     }
 }

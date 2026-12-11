@@ -115,6 +115,8 @@ pub(super) enum Loaded {
     Repo(u64, RepoData),
     Commit(u64, Result<CommitDetail, String>),
     Diff(u64, Result<String, String>),
+    Branches(Result<Vec<super::branch::Branch>, String>),
+    Switched(Result<(), String>),
 }
 
 pub(super) enum Action {
@@ -138,6 +140,14 @@ pub(super) enum Action {
         req: u64,
         root: PathBuf,
         target: DiffTarget,
+    },
+    ListBranches {
+        root: PathBuf,
+    },
+    Switch {
+        root: PathBuf,
+        name: String,
+        create: bool,
     },
 }
 
@@ -529,9 +539,9 @@ pub(super) fn discover_repos(roots: &[PathBuf]) -> Vec<RepoEntry> {
             let top = String::from_utf8_lossy(&o.stdout).trim().to_string();
             if !top.is_empty() {
                 raw_paths.push(PathBuf::from(top));
-                continue;
             }
         }
+        // Also scan below: a repo root may contain nested repos.
         scan_repos(root, 0, &mut raw_paths);
     }
 
@@ -902,6 +912,7 @@ pub(super) struct View {
     graph_area: Rect,
     files_area: Rect,
     diff_area: Rect,
+    picker: Option<super::branch::Picker>,
 }
 
 impl View {
@@ -944,6 +955,7 @@ impl View {
                 graph_area: Rect::default(),
                 files_area: Rect::default(),
                 diff_area: Rect::default(),
+                picker: None,
             },
             action,
         )
@@ -1191,6 +1203,19 @@ impl View {
                 }
                 Action::None
             }
+            Loaded::Branches(res) => {
+                if let Some(p) = self.picker.as_mut() {
+                    p.on_branches(res);
+                }
+                Action::None
+            }
+            Loaded::Switched(res) => {
+                if self.picker.as_mut().is_some_and(|p| p.on_switched(res)) {
+                    self.picker = None;
+                    return self.load_active_repo();
+                }
+                Action::None
+            }
             _ => Action::None,
         }
     }
@@ -1255,7 +1280,33 @@ impl View {
         Action::LoadDiff { req, root, target }
     }
 
+    pub(super) fn picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
     pub(super) fn on_key(&mut self, code: KeyCode) -> Action {
+        if let Some(p) = self.picker.as_mut() {
+            return match p.on_key(code) {
+                super::branch::Action::None => Action::None,
+                super::branch::Action::Close => {
+                    self.picker = None;
+                    Action::None
+                }
+                super::branch::Action::Pick(c) => match (self.root.clone(), c) {
+                    (Some(root), super::branch::Choice::Switch(name)) => Action::Switch {
+                        root,
+                        name,
+                        create: false,
+                    },
+                    (Some(root), super::branch::Choice::Create(name)) => Action::Switch {
+                        root,
+                        name,
+                        create: true,
+                    },
+                    _ => Action::None,
+                },
+            };
+        }
         let multi = self.has_multi_repos();
         match code {
             KeyCode::Char('v') => return Action::Close,
@@ -1267,6 +1318,13 @@ impl View {
                 return Action::None;
             }
             KeyCode::Char('r') => return self.reload_discover(true),
+            KeyCode::Char('b') => {
+                if let Some(root) = self.root.clone() {
+                    self.picker = Some(super::branch::Picker::new());
+                    return Action::ListBranches { root };
+                }
+                return Action::None;
+            }
             KeyCode::Char('a') => {
                 self.all_branches = !self.all_branches;
                 self.graph_sel = 0;
@@ -1392,6 +1450,9 @@ impl View {
     }
 
     pub(super) fn on_mouse(&mut self, m: MouseEvent) -> (bool, Action) {
+        if self.picker.is_some() {
+            return (true, Action::None);
+        }
         let pos = Position::new(m.column, m.row);
         let hit = if self.repos_area.contains(pos) {
             Some(Panel::Repos)
@@ -1560,6 +1621,9 @@ impl View {
         self.draw_graph(f, top, tick);
         self.draw_files(f, files_r, tick);
         self.draw_diff(f, diff_r, tick);
+        if let Some(p) = &self.picker {
+            p.draw(f, area);
+        }
     }
 
     fn draw_repos(&mut self, f: &mut Frame, area: Rect, tick: u64) {
@@ -2651,6 +2715,23 @@ mod tests {
     }
 
     #[test]
+    fn discovers_nested_repos_below_a_repo_root() {
+        let root = std::env::temp_dir().join(format!(
+            "copilot-hive-nested-test-{}-{}",
+            std::process::id(),
+            next_req()
+        ));
+        for p in [root.clone(), root.join("bff")] {
+            std::fs::create_dir_all(p.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(p.join(".git/refs")).unwrap();
+            std::fs::write(p.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let repos = discover_repos(std::slice::from_ref(&root));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(repos.len(), 2, "{repos:?}");
+    }
+
+    #[test]
     fn discovers_multiple_repos_in_workspace_folder() {
         let base = std::env::temp_dir().join(format!(
             "copilot-hive-ws-test-{}-{}",
@@ -2689,10 +2770,10 @@ mod tests {
         make_repo(&ws.join("node_modules/pkg"), "nm");
         make_repo(&ws.join("target/sub"), "tgt");
 
-        // Extra dir repo (outside ws) + duplicate of ws/api.
+        // Extra dir repo (outside ws) + duplicate root.
         make_repo(&extra, "dev");
 
-        let repos = discover_repos(&[ws.clone(), extra.clone(), ws.join("api")]);
+        let repos = discover_repos(&[ws.clone(), extra.clone(), ws.clone()]);
         let names: Vec<(&str, Option<&str>)> = repos
             .iter()
             .map(|r| (r.name.as_str(), r.branch.as_deref()))
