@@ -26,6 +26,7 @@ mod open;
 mod prompts;
 mod session;
 mod settings;
+mod splash;
 mod syntax;
 mod theme;
 mod tour;
@@ -2301,6 +2302,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
     let r = match execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste) {
         Ok(()) => {
             let _guard = TermGuard;
+            let _ = splash::play(&mut term);
             event_loop(&mut term, &mut app, &mut rx).await
         }
         Err(e) => Err(e.into()),
