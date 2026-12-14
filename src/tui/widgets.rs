@@ -134,7 +134,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     let modal_open = app.has_modal();
     let code_open = app.git.is_none()
         && dash != Dash::Full
-        && (app.tabs[app.current].code.is_some() || app.tabs[app.current].db.is_some());
+        && (app.tabs[app.current].code.is_some()
+            || app.tabs[app.current].db.is_some()
+            || app.tabs[app.current].k8s.is_some());
     let wide = area.width >= SIDEBAR_MIN_TOTAL;
     let side_lines = (dash == Dash::Side && wide && !code_open).then(|| {
         let w = SIDEBAR_W as usize - 2;
@@ -194,9 +196,14 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             app.panes.push((Pane::Transcript, main));
         }
         if let Some(r) = code_area {
-            let db_open = app.tabs[app.current].db.is_some();
-            app.panes
-                .push((if db_open { Pane::Db } else { Pane::Code }, r));
+            let pane = if app.tabs[app.current].k8s.is_some() {
+                Pane::K8s
+            } else if app.tabs[app.current].db.is_some() {
+                Pane::Db
+            } else {
+                Pane::Code
+            };
+            app.panes.push((pane, r));
         }
         let side_parts = side.map(|s| {
             let (l, sub, m) = side_lines.unwrap_or_default();
@@ -231,6 +238,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         }
         if let (Some(r), Some(d)) = (code_area, &mut app.tabs[app.current].db) {
             d.draw(f, r, active && focus == Pane::Db);
+        }
+        if let (Some(r), Some(k)) = (code_area, &mut app.tabs[app.current].k8s) {
+            k.draw(f, r, active && focus == Pane::K8s, &app.k8s_forwards, tick);
         }
         if let Some((l, sub, m, top, mid, bottom, hs, hm)) = side_parts {
             let t = &mut app.tabs[app.current];
@@ -1677,6 +1687,8 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("Tab", tr("proyecto", "project")),
             ("?", tr("ayuda", "help")),
         ])
+    } else if let (Pane::K8s, Some(k), false) = (app.focus, &t.k8s, t.typing) {
+        hints(&k.hints())
     } else if let (Pane::Db, Some(d), false) = (app.focus, &t.db, t.typing) {
         hints(&d.hints())
     } else if app.focus == Pane::Code && t.code.is_some() && !t.typing {
@@ -1733,6 +1745,7 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("g", tr("multi-sesión", "multi-session")),
             ("d", "dashboard"),
             ("c", tr("código", "code")),
+            ("K", "k8s"),
             ("/", tr("buscar", "find")),
             ("o", tr("abrir", "open")),
             ("S", tr("ajustes", "settings")),
@@ -1758,6 +1771,17 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
         }
         h.extend([("?", tr("ayuda", "help")), ("q", tr("salir", "quit"))]);
         hints(&h)
+    };
+    let pf_n = app.k8s_forwards.active_count();
+    let line = if pf_n > 0 {
+        let mut spans = vec![
+            Span::styled(format!(" ⇄ {pf_n} pf "), bold(c_bg()).bg(c_ok())),
+            Span::raw(" "),
+        ];
+        spans.extend(line.spans);
+        Line::from(spans)
+    } else {
+        line
     };
     f.render_widget(Paragraph::new(line), area);
 }

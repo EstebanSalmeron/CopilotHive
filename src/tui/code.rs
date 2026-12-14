@@ -10,7 +10,7 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -73,6 +73,7 @@ struct Opened {
     path: PathBuf,
     lines: Vec<String>,
     kinds: Vec<Vec<Kind>>,
+    changed: HashSet<usize>,
     top: usize,
     hl: Option<usize>,
 }
@@ -106,6 +107,8 @@ pub(super) struct Browser {
     gutter: usize,
     text_w: usize,
     wrap: bool,
+    /// The list shows the files changed on the current branch instead of a folder.
+    changed: bool,
 }
 
 fn is_ident(c: char) -> bool {
@@ -282,6 +285,93 @@ fn build_index(root: &Path) -> Index {
     idx
 }
 
+fn run_git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let o = std::process::Command::new("git")
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        Err(tr("no es un repositorio git", "not a git repository").to_string())
+    }
+}
+
+/// Merge-base of `HEAD` with the default branch, or `HEAD` when none is found.
+fn branch_base(root: &Path) -> String {
+    [
+        "origin/HEAD",
+        "origin/main",
+        "origin/master",
+        "main",
+        "master",
+    ]
+    .iter()
+    .find_map(|b| run_git(root, &["merge-base", "HEAD", b]).ok())
+    .map_or_else(|| "HEAD".to_string(), |s| s.trim().to_string())
+}
+
+/// 0-based lines of `path` added or changed vs. the branch base (every line if untracked).
+fn changed_lines(root: &Path, path: &Path, total: usize) -> HashSet<usize> {
+    let mut set = HashSet::new();
+    let Ok(rel) = path.strip_prefix(root) else {
+        return set;
+    };
+    let rel = rel.to_string_lossy();
+    let base = branch_base(root);
+    let Ok(diff) = run_git(root, &["diff", "-U0", "--no-color", &base, "--", &rel]) else {
+        return set;
+    };
+    for l in diff.lines().filter(|l| l.starts_with("@@")) {
+        let Some(plus) = l.split(' ').find(|t| t.starts_with('+')) else {
+            continue;
+        };
+        let (start, len) = plus[1..].split_once(',').unwrap_or((&plus[1..], "1"));
+        if let (Ok(start), Ok(len)) = (start.parse::<usize>(), len.parse::<usize>()) {
+            set.extend((start.max(1) - 1)..(start.max(1) - 1 + len));
+        }
+    }
+    if set.is_empty()
+        && run_git(
+            root,
+            &["ls-files", "--others", "--exclude-standard", "--", &rel],
+        )
+        .is_ok_and(|o| !o.trim().is_empty())
+    {
+        set.extend(0..total);
+    }
+    set
+}
+
+/// Files differing from the merge-base with the default branch (committed or not) plus untracked ones.
+fn changed_files(root: &Path) -> Result<Vec<Entry>, String> {
+    let base = branch_base(root);
+    let git = |args: &[&str]| run_git(root, args);
+    let tracked = git(&["diff", "--name-status", "--no-renames", "--relative", &base])?;
+    let untracked = git(&["ls-files", "--others", "--exclude-standard"])?;
+    let mut out: Vec<Entry> = vec![];
+    let rows = tracked
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(st, _)| *st != "D")
+        .map(|(st, p)| (st.to_string(), p))
+        .chain(untracked.lines().map(|p| ("?".to_string(), p)));
+    for (st, p) in rows {
+        let path = root.join(p);
+        if path.is_file() {
+            out.push(Entry {
+                name: format!("{st} {p}"),
+                path,
+                is_dir: false,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
 /// Identifier under character column `col`, if any.
 fn word_at(line: &str, col: usize) -> Option<String> {
     let chars: Vec<char> = line.chars().collect();
@@ -379,6 +469,7 @@ impl Browser {
             gutter: 0,
             text_w: usize::MAX,
             wrap: true,
+            changed: false,
         };
         let d = b.dir.clone();
         b.load_dir(d);
@@ -412,7 +503,25 @@ impl Browser {
             .into_owned()
     }
 
+    /// Lists files changed on this branch (vs. its base, plus uncommitted and untracked).
+    fn load_changed(&mut self) {
+        match changed_files(&self.root) {
+            Ok(e) => {
+                self.msg = e
+                    .is_empty()
+                    .then(|| tr("sin cambios", "no changes").to_string());
+                self.entries = e;
+                self.dir = self.root.clone();
+                self.sel = 0;
+                self.list_top = 0;
+                self.changed = true;
+            }
+            Err(e) => self.msg = Some(e),
+        }
+    }
+
     fn load_dir(&mut self, dir: PathBuf) {
+        self.changed = false;
         match open::read_dir(&dir, false) {
             Ok(mut e) => {
                 if dir == self.root {
@@ -442,10 +551,12 @@ impl Browser {
                 let kinds = syntax::lang_for(&path)
                     .map(|lang| syntax::classify(&lines, lang))
                     .unwrap_or_default();
+                let changed = changed_lines(&self.root, &path, lines.len());
                 self.file = Some(Opened {
                     path,
                     lines,
                     kinds,
+                    changed,
                     top,
                     hl,
                 });
@@ -592,9 +703,21 @@ impl Browser {
                 self.wrap = !self.wrap;
                 Key::Handled
             }
+            KeyCode::Char('m') => {
+                self.file = None;
+                self.back.clear();
+                if self.changed {
+                    self.load_dir(self.root.clone());
+                } else {
+                    self.load_changed();
+                }
+                Key::Handled
+            }
             KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h' | 'b') => {
                 if self.file.is_some() {
                     self.go_back();
+                } else if self.changed {
+                    self.load_dir(self.root.clone());
                 } else {
                     self.parent();
                 }
@@ -769,24 +892,41 @@ impl Browser {
                     if lines.len() >= h {
                         break;
                     }
-                    let num = if k == 0 {
-                        format!("{:>gw$}{} ", n + 1, if on { "▶" } else { " " })
+                    let (num, mark) = if k == 0 {
+                        (format!("{:>gw$}", n + 1), if on { "▶" } else { " " })
                     } else {
-                        " ".repeat(gw + 2)
+                        (" ".repeat(gw), " ")
                     };
-                    let mut spans = vec![Span::styled(num, fg(c_dim()))];
+                    let (mark, mark_st) = if file.changed.contains(&n) && mark == " " {
+                        (if k == 0 { "▎" } else { "▏" }, fg(c_ok()))
+                    } else {
+                        (mark, fg(c_dim()))
+                    };
+                    let mut spans = vec![
+                        Span::styled(num, fg(c_dim())),
+                        Span::styled(mark, mark_st),
+                        Span::raw(" "),
+                    ];
                     spans.extend(row);
                     lines.push(Line::from(spans));
                 }
             }
         } else {
-            let at = self.rel(&self.dir);
+            let at = if self.changed {
+                tr("cambios en la rama", "branch changes").to_string()
+            } else {
+                format!("{}/", self.rel(&self.dir))
+            };
             header = Line::from(vec![
                 Span::styled(
-                    if self.dir == self.root { "  " } else { "‹ " },
+                    if self.dir == self.root && !self.changed {
+                        "  "
+                    } else {
+                        "‹ "
+                    },
                     bold(c_accent()),
                 ),
-                Span::styled(format!("{at}/"), bold(c_fg())),
+                Span::styled(at, bold(c_fg())),
                 Span::styled(format!("  {hint}"), msg_style),
             ]);
             self.gutter = 0;
@@ -892,6 +1032,47 @@ mod tests {
         click(&mut b, x, y);
         assert_eq!(b.file.as_ref().unwrap().path, dir.join("b.rs"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_branch_changes_and_toggles_back() {
+        let dir = std::env::temp_dir().join(format!("hive-chg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(a)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "{a:?}");
+        };
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.rs"), "1\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "a"]);
+        g(&["checkout", "-qb", "feat"]);
+        std::fs::write(dir.join("b.rs"), "2\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "b"]);
+        std::fs::write(dir.join("a.rs"), "changed\n").unwrap();
+        std::fs::write(dir.join("c.rs"), "new\n").unwrap();
+        let mut b = Browser::open(dir.clone());
+        b.on_key(KeyCode::Char('m'));
+        let names: Vec<_> = b.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["M a.rs", "A b.rs", "? c.rs"]);
+        let lines = |f: &str| {
+            let mut v: Vec<_> = changed_lines(&dir, &dir.join(f), 1).into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!((lines("a.rs"), lines("c.rs")), (vec![0], vec![0]));
+        b.on_key(KeyCode::Char('m'));
+        assert!(!b.changed && b.entries.len() == 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -18,6 +18,7 @@ mod gitbranch;
 mod history;
 mod input;
 mod jump;
+mod k8s;
 mod markdown;
 mod mcp;
 mod modals;
@@ -200,6 +201,8 @@ struct Tab {
     db: Option<dbpanel::Panel>,
     /// A `/db <question>` prompt is in flight; its SQL reply goes to the DB console.
     db_wait: bool,
+    k8s: Option<k8s::Panel>,
+    k8s_mem: k8s::Memory,
 }
 
 impl Drop for Tab {
@@ -284,6 +287,14 @@ impl Tab {
             code: None,
             db: None,
             db_wait: false,
+            k8s: None,
+            k8s_mem: k8s::Memory::default(),
+        }
+    }
+
+    fn close_k8s(&mut self) {
+        if let Some(k) = self.k8s.take() {
+            self.k8s_mem = k.memory();
         }
     }
 
@@ -473,6 +484,7 @@ enum Pane {
     Mcp,
     Code,
     Db,
+    K8s,
 }
 
 /// Top-down scroll state for a sidebar box (0 = top).
@@ -556,6 +568,7 @@ pub struct App {
     /// Number of sessions in sessions.toml, shown on the custom group chip.
     pub(super) saved_n: usize,
     prompts: Option<prompts::Menu>,
+    k8s_forwards: k8s::Forwards,
     month_label: String,
     month_sessions: HashMap<String, u64>,
     month_loaded: bool,
@@ -717,6 +730,10 @@ impl App {
                 .db
                 .as_ref()
                 .is_some_and(dbpanel::Panel::busy)
+            || self.tabs[self.current]
+                .k8s
+                .as_ref()
+                .is_some_and(k8s::Panel::busy)
             || self
                 .tabs
                 .iter()
@@ -763,7 +780,7 @@ impl App {
 
     fn side_scroll_mut(&mut self, pane: Pane) -> Option<&mut SideScroll> {
         match pane {
-            Pane::Transcript | Pane::Code | Pane::Db => None,
+            Pane::Transcript | Pane::Code | Pane::Db | Pane::K8s => None,
             Pane::Dashboard => Some(&mut self.dash_scroll),
             Pane::Subagents => Some(&mut self.tabs[self.current].sub_scroll),
             Pane::Mcp => Some(&mut self.tabs[self.current].mcp_scroll),
@@ -771,6 +788,12 @@ impl App {
     }
 
     fn scroll_pane(&mut self, pane: Pane, delta: isize) {
+        if pane == Pane::K8s {
+            if let Some(k) = &mut self.tabs[self.current].k8s {
+                k.scroll(delta, &self.k8s_forwards);
+            }
+            return;
+        }
         if pane == Pane::Db {
             if let Some(d) = &mut self.tabs[self.current].db {
                 d.scroll(delta);
@@ -800,6 +823,13 @@ impl App {
     }
 
     fn scroll_pane_page(&mut self, pane: Pane, up: bool) {
+        if pane == Pane::K8s {
+            let step = self.tabs[self.current]
+                .k8s
+                .as_ref()
+                .map_or(1, k8s::Panel::page) as isize;
+            return self.scroll_pane(pane, if up { -step } else { step });
+        }
         if pane == Pane::Db {
             return self.scroll_pane(pane, if up { -10 } else { 10 });
         }
@@ -818,6 +848,12 @@ impl App {
     }
 
     fn scroll_pane_edge(&mut self, pane: Pane, top: bool) {
+        if pane == Pane::K8s {
+            if let Some(k) = &mut self.tabs[self.current].k8s {
+                k.edge(top, &self.k8s_forwards);
+            }
+            return;
+        }
         if pane == Pane::Db {
             if let Some(d) = &mut self.tabs[self.current].db {
                 d.edge(top);
@@ -863,6 +899,22 @@ impl App {
             self.focus = Pane::Code;
             if let Some(c) = &mut t.code {
                 c.on_mouse(m);
+            }
+            return true;
+        }
+        if matches!(
+            m.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && self.pane_at(m.column, m.row) == Some(Pane::K8s)
+        {
+            let t = &mut self.tabs[self.current];
+            t.sel = None;
+            t.typing = false;
+            self.focus = Pane::K8s;
+            match m.kind {
+                MouseEventKind::ScrollUp => self.scroll_pane(Pane::K8s, -3),
+                MouseEventKind::ScrollDown => self.scroll_pane(Pane::K8s, 3),
+                _ => {}
             }
             return true;
         }
@@ -1270,6 +1322,26 @@ impl App {
         let ctrl = mods.contains(KeyModifiers::CONTROL);
         let alt = mods.contains(KeyModifiers::ALT);
         let t = &mut self.tabs[self.current];
+        if self.focus == Pane::K8s
+            && !t.typing
+            && t.perm.is_none()
+            && t.elicit.is_none()
+            && let Some(k) = &mut t.k8s
+        {
+            match k.on_key(code, mods, &mut self.k8s_forwards) {
+                k8s::Key::Handled => return false,
+                k8s::Key::Blur => {
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                k8s::Key::Close => {
+                    t.close_k8s();
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                k8s::Key::Unhandled => {}
+            }
+        }
         if self.focus == Pane::Db
             && !t.typing
             && t.perm.is_none()
@@ -1511,9 +1583,11 @@ impl App {
             KeyCode::Char('x') if t.working() => self.confirm = Some(Confirm::CloseTab),
             KeyCode::Char('x') => self.close_current(),
             KeyCode::Char('D') => self.open_db(),
-            KeyCode::Char('d') if t.code.is_some() || t.db.is_some() => {
+            KeyCode::Char('K') => self.open_k8s(),
+            KeyCode::Char('d') if t.code.is_some() || t.db.is_some() || t.k8s.is_some() => {
                 t.code = None;
                 t.db = None;
+                t.close_k8s();
                 self.dash = Dash::Side;
                 self.focus = Pane::Transcript;
             }
@@ -1532,6 +1606,7 @@ impl App {
                     self.focus = Pane::Transcript;
                 } else {
                     t.db = None;
+                    t.close_k8s();
                     t.code = Some(code::Browser::open(std::path::PathBuf::from(&t.cwd)));
                     self.focus = Pane::Code;
                     if self.dash == Dash::Full {
@@ -1727,6 +1802,7 @@ impl App {
         }
         let t = &mut self.tabs[self.current];
         t.db = None;
+        t.close_k8s();
         if t.code.as_ref().is_none_or(|c| c.root() != root) {
             t.code = Some(code::Browser::open(root));
         }
@@ -1807,9 +1883,39 @@ impl App {
             return;
         }
         t.code = None;
+        t.close_k8s();
         t.typing = false;
         t.db = Some(dbpanel::Panel::open(projects));
         self.focus = Pane::Db;
+    }
+
+    fn poll_k8s(&mut self) -> bool {
+        let mut dirty = self.k8s_forwards.poll();
+        for t in &mut self.tabs {
+            if let Some(k) = &mut t.k8s {
+                dirty |= k.poll();
+            }
+        }
+        dirty
+    }
+
+    /// Toggles the Kubernetes viewer in the right-hand panel.
+    fn open_k8s(&mut self) {
+        self.git = None;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        let t = &mut self.tabs[self.current];
+        if t.k8s.is_some() {
+            t.close_k8s();
+            self.focus = Pane::Transcript;
+            return;
+        }
+        t.code = None;
+        t.db = None;
+        t.typing = false;
+        t.k8s = Some(k8s::Panel::open(&t.k8s_mem));
+        self.focus = Pane::K8s;
     }
 
     /// Opens the read-only Git view for the current tab's folder(s).
@@ -2273,6 +2379,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()>
         finder: None,
         empty_view: None,
         prompts: None,
+        k8s_forwards: k8s::Forwards::default(),
         month_label: month.label,
         month_sessions: HashMap::new(),
         month_loaded: false,
@@ -2368,6 +2475,7 @@ async fn event_loop(
             last_tick = Instant::now();
             app.tick += 1;
             app.poll_db();
+            dirty |= app.poll_k8s();
             if app.tick.is_multiple_of(10) {
                 dirty |= app.refresh_branches();
             }
@@ -2438,6 +2546,7 @@ mod tests {
             finder: None,
             empty_view: None,
             prompts: None,
+            k8s_forwards: k8s::Forwards::default(),
             month_label: crate::history::current_month().label,
             month_sessions: HashMap::new(),
             month_loaded: false,

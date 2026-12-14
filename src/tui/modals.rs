@@ -303,6 +303,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             ),
         ),
         (
+            "K",
+            tr(
+                "visor Kubernetes (clusters, logs en vivo, port-forward)",
+                "Kubernetes viewer (clusters, live logs, port-forward)",
+            ),
+        ),
+        (
             "/db [@c] <pregunta>",
             tr(
                 "el agente escribe el SQL (@c o @c:prod; @ = lista)",

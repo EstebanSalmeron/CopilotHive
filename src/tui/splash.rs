@@ -3,8 +3,10 @@
 
 use anyhow::Result;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::style::{Color, Modifier, Style};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -37,8 +39,6 @@ const HIVE_PATTERN: [&str; 5] = [
 
 const SWARM_DURATION: f64 = 6.5;
 const BANNER_TEXT: &str = "   By E.Salmeron and N.kruk   ";
-/// Simulated seconds shown: the swarm phase plus the locked-in HIVE with its banner.
-const END_T: f64 = 26.0;
 const DT: f64 = 0.095;
 const FRAME: Duration = Duration::from_millis(28);
 
@@ -409,7 +409,8 @@ fn render(a: &Anim, t: f64, w: usize, h: usize, hint: Option<&str>) -> Canvas {
         ];
         let bx = (w - (inner + 2)) / 2;
         let hive_bottom = (half_h + 4.3 * cam.fov / cam.dist) as usize + 2;
-        let by = (hive_bottom + 6).min(h - box_rows.len() - 1);
+        let bottom_pad = if hint.is_some() { 3 } else { 2 };
+        let by = (hive_bottom + 5).min(h.saturating_sub(box_rows.len() + bottom_pad));
         let (border, text, ver) = if flashing {
             (FLASH_BODY, FLASH_BODY, FLASH_BODY)
         } else {
@@ -431,6 +432,27 @@ fn render(a: &Anim, t: f64, w: usize, h: usize, hint: Option<&str>) -> Canvas {
                 };
             }
         }
+        if hive_age >= 3.2 {
+            let prompt = super::settings::tr(
+                "▶  PULSA ENTER PARA EMPEZAR  ◀",
+                "▶  PRESS ENTER TO START  ◀",
+            );
+            let plen = prompt.chars().count();
+            let py = by + box_rows.len() + 1;
+            let max_y = h.saturating_sub(if hint.is_some() { 2 } else { 1 });
+            if py <= max_y && w > plen {
+                let x0 = (w - plen) / 2;
+                let col = if ((t * 1.4) as i64) % 2 == 0 {
+                    SPARK
+                } else {
+                    GRID
+                };
+                for (i, ch) in prompt.chars().enumerate() {
+                    c.ch[py * w + x0 + i] = ch;
+                    c.col[py * w + x0 + i] = col;
+                }
+            }
+        }
     }
     if let Some(hint) = hint {
         let text = format!(" {hint} ");
@@ -446,17 +468,202 @@ fn render(a: &Anim, t: f64, w: usize, h: usize, hint: Option<&str>) -> Canvas {
     c
 }
 
-/// Plays the animation; returns early on any key press.
+struct Audio {
+    child: Option<Child>,
+    path: PathBuf,
+}
+
+impl Audio {
+    fn keep_looping(&mut self) {
+        if let Some(c) = &mut self.child
+            && c.try_wait().ok().flatten().is_some()
+        {
+            self.child = spawn_player(&self.path);
+        }
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Synthesizes a seamless looping retro keygen chiptune (pulse lead + fast SID arpeggio +
+/// triangle bass + drums) into a 16-bit mono 22050 Hz WAV buffer with zero external dependencies.
+fn synth_keygen_wav() -> Vec<u8> {
+    const SR: usize = 22_050;
+    const STEP_SAMPLES: usize = SR / 10; // 150 BPM -> 100 ms per 16th note
+    const LOOP_STEPS: usize = 64; // 4 bars = 6.4 s
+    const REPEATS: usize = 4; // 25.6 s gapless before player respawn
+    const TOTAL: usize = LOOP_STEPS * REPEATS * STEP_SAMPLES;
+
+    let midi_hz = |m: u8| 440.0_f64 * 2.0_f64.powf((m as f64 - 69.0) / 12.0);
+    // 8 half-bars: Am, F, C, G, Am, F, G, E7 (loops cleanly back to Am)
+    const CHORDS: [[u8; 3]; 8] = [
+        [57, 60, 64], // Am
+        [53, 57, 60], // F
+        [48, 52, 55], // C
+        [55, 59, 62], // G
+        [57, 60, 64], // Am
+        [53, 57, 60], // F
+        [55, 59, 62], // G
+        [52, 56, 59], // E
+    ];
+    const BASS: [u8; 8] = [45, 41, 36, 43, 45, 41, 43, 40];
+    #[rustfmt::skip]
+    const LEAD: [u8; LOOP_STEPS] = [
+        // Bar 0: Am -> F
+        69,  0, 72,  0, 76,  0, 72, 76,  77,  0, 76,  0, 72,  0, 71,  0,
+        // Bar 1: C -> G
+        72,  0, 76, 79, 84,  0, 79,  0,  79, 76, 74,  0, 79,  0, 74, 71,
+        // Bar 2: Am -> F
+        72,  0, 69, 72, 76,  0, 81, 79,  77,  0, 76, 72, 77,  0, 76, 72,
+        // Bar 3: G -> E7 turnaround back to Am
+        74,  0, 79, 76, 74, 71, 67, 71,  76, 79, 80,  0, 83,  0, 80, 76,
+    ];
+
+    let mut samples = Vec::with_capacity(TOTAL);
+    let (mut lead_ph, mut arp_ph, mut bass_ph, mut kick_ph) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut lfsr: u32 = 0xACE1;
+
+    for i in 0..TOTAL {
+        let step = (i / STEP_SAMPLES) % LOOP_STEPS;
+        let in_step = i % STEP_SAMPLES;
+        let st_t = in_step as f64 / STEP_SAMPLES as f64;
+        let bar_slot = step / 8;
+
+        // 1. Pulse lead (25% duty) with subtle vibrato and crisp envelope.
+        let lead_note = LEAD[step];
+        let lead = if lead_note > 0 {
+            let vib =
+                1.0 + 0.004 * (2.0 * std::f64::consts::PI * 6.5 * (i as f64 / SR as f64)).sin();
+            lead_ph = (lead_ph + midi_hz(lead_note) * vib / SR as f64).fract();
+            let env = (1.0 - st_t * 0.72).max(0.0);
+            (if lead_ph < 0.25 { 1.0 } else { -1.0 }) * env * 0.28
+        } else {
+            0.0
+        };
+
+        // 2. Classic SID/keygen rapid 3-note chord arpeggio (12.5% thin pulse).
+        let chord = CHORDS[bar_slot];
+        let arp_note = chord[(i / (SR / 33)) % 3] + 12;
+        arp_ph = (arp_ph + midi_hz(arp_note) / SR as f64).fract();
+        let arp = (if arp_ph < 0.125 { 1.0 } else { -1.0 }) * 0.14;
+
+        // 3. Driving octave-pumping triangle bass.
+        let bass_note = BASS[bar_slot] + if step % 2 == 1 { 12 } else { 0 };
+        bass_ph = (bass_ph + midi_hz(bass_note) / SR as f64).fract();
+        let tri = 4.0 * (bass_ph - 0.5).abs() - 1.0;
+        let bass = tri * (1.0 - st_t * 0.45).max(0.0) * 0.30;
+
+        // 4. Drums: pitch-sweep kick, LFSR noise snare, crisp off-beat hi-hat.
+        let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+        lfsr = (lfsr >> 1) | (bit << 15);
+        let noise = if lfsr & 1 == 1 { 1.0 } else { -1.0 };
+
+        let mut drums = 0.0;
+        if step.is_multiple_of(4) {
+            let kt = in_step as f64 / (SR as f64 * 0.065);
+            if kt < 1.0 {
+                let khz = 155.0 * (1.0 - kt) + 42.0;
+                kick_ph = (kick_ph + khz / SR as f64).fract();
+                drums += (2.0 * std::f64::consts::PI * kick_ph).sin() * (1.0 - kt) * 0.32;
+            }
+        }
+        if step % 8 == 4 {
+            let sn = in_step as f64 / (SR as f64 * 0.075);
+            if sn < 1.0 {
+                drums += noise * (1.0 - sn).powi(2) * 0.22;
+            }
+        } else if step % 2 == 1 {
+            let hh = in_step as f64 / (SR as f64 * 0.018);
+            if hh < 1.0 {
+                drums += noise * (1.0 - hh) * 0.09;
+            }
+        }
+
+        let mix = (lead + arp + bass + drums).clamp(-0.95, 0.95);
+        samples.push((mix * i16::MAX as f64) as i16);
+    }
+
+    let data_bytes = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&(SR as u32).to_le_bytes());
+    wav.extend_from_slice(&((SR * 2) as u32).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+fn spawn_player(path: &std::path::Path) -> Option<Child> {
+    let run = |bin: &str, args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        run("afplay", &["-v", "0.45"])
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run("paplay", &[]).or_else(|| run("aplay", &["-q"]))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (path, run);
+        None
+    }
+}
+
+fn start_chiptune() -> Option<Audio> {
+    let path = std::env::temp_dir().join(format!("copilot-hive-splash-{}.wav", std::process::id()));
+    std::fs::write(&path, synth_keygen_wav()).ok()?;
+    let child = spawn_player(&path);
+    if child.is_some() {
+        Some(Audio { child, path })
+    } else {
+        let _ = std::fs::remove_file(&path);
+        None
+    }
+}
+
+/// Plays the animation and stays on the HIVE screen until the user presses Enter (or Esc).
 /// `update` delivers the newer release tag, if any, to advertise on the last row.
 pub fn play(term: &mut DefaultTerminal, update: &Receiver<String>) -> Result<()> {
     let size = term.size()?;
     if size.width < 40 || size.height < 14 {
         return Ok(());
     }
+    let mut audio = start_chiptune();
     let mut anim = Anim::new();
     let mut t = 0.0;
     let mut hint = None;
-    while t < END_T {
+    loop {
+        if let Some(a) = &mut audio {
+            a.keep_looping();
+        }
         if let Ok(tag) = update.try_recv() {
             hint = Some(tr_fmt!(
                 "Nueva versión {tag} disponible: pulsa Shift+U para actualizar",
@@ -497,6 +704,7 @@ pub fn play(term: &mut DefaultTerminal, update: &Receiver<String>) -> Result<()>
             if event::poll(left)? {
                 if let Event::Key(k) = event::read()?
                     && k.kind != KeyEventKind::Release
+                    && matches!(k.code, KeyCode::Enter | KeyCode::Esc)
                 {
                     return Ok(());
                 }
@@ -505,7 +713,6 @@ pub fn play(term: &mut DefaultTerminal, update: &Receiver<String>) -> Result<()>
             }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -516,7 +723,7 @@ mod tests {
     fn swarm_locks_into_hive_and_shows_banner() {
         let mut a = Anim::new();
         let mut t = 0.0;
-        while t < END_T {
+        while t < 12.0 {
             a.step(t);
             t += DT;
         }
@@ -524,9 +731,27 @@ mod tests {
             assert!(r.pos.iter().all(|c| c.is_finite()));
             assert!((r.pos[1] - hy).abs() < 1.0 && r.pos[0].abs() <= hx.abs() + 1.0);
         }
-        let c = render(&a, END_T - DT, 80, 24, Some("update hint"));
+        let c = render(&a, t, 80, 24, Some("update hint"));
         let text: String = c.ch.iter().collect();
         assert!(text.contains("By E.Salmeron and N.kruk"));
+        assert!(text.contains("ENTER"));
         assert!(text.contains("update hint"));
+    }
+
+    #[test]
+    fn chiptune_wav_has_valid_header_and_signal() {
+        let wav = synth_keygen_wav();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert!(wav.len() > 44 + 22_050 * 2);
+        let peak = wav[44..]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            peak > 5_000,
+            "expected audible chiptune signal, got peak {peak}"
+        );
     }
 }
