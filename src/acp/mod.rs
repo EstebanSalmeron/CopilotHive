@@ -346,9 +346,26 @@ impl Client {
                 };
                 let line = tokio::select! {
                     r = tokio::time::timeout(idle, self.stdout.next_line()) => {
-                        match r.with_context(|| format!("timed out waiting for {method}"))?? {
-                            Some(l) => l,
-                            None => break,
+                        match r {
+                            Ok(l) => match l? {
+                                Some(l) => l,
+                                None => break,
+                            },
+                            // A prompt may legitimately stay silent (long tool call or thinking):
+                            // tell the user and restart the deadline; EOF still ends the request.
+                            Err(_) if method == "session/prompt" => {
+                                if let Some(cb) = &mut self.on_warn {
+                                    cb(format!(
+                                        "No output from Copilot for {}s; still waiting (Esc to cancel).",
+                                        idle.as_secs()
+                                    ));
+                                }
+                                continue;
+                            }
+                            Err(e) => {
+                                return Err(e)
+                                    .with_context(|| format!("timed out waiting for {method}"));
+                            }
                         }
                     }
                     Some(c) = ctl => {
