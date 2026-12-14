@@ -15,6 +15,7 @@ use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_width::UnicodeWidthStr;
 
 const MAX_LOG_LINES: usize = 5000;
 const LOG_TAIL: &str = "200";
@@ -1550,6 +1551,19 @@ fn draw_detail(detail: &mut Detail, f: &mut Frame, head: Rect, body: Rect, tick:
     }
 }
 
+/// Keeps both ends of long names (e.g. cluster ARNs) so they stay distinguishable.
+fn trunc_mid(s: &str, w: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if s.width() <= w || w < 5 {
+        return trunc(s, w);
+    }
+    let tail = (w - 1) / 2;
+    let head = w - 1 - tail;
+    let h: String = chars.iter().take(head).collect();
+    let t: String = chars[chars.len() - tail..].iter().collect();
+    format!("{h}…{t}")
+}
+
 fn draw_overlay(ov: &mut Overlay, f: &mut Frame, area: Rect) {
     match ov {
         Overlay::Picker {
@@ -1559,7 +1573,9 @@ fn draw_overlay(ov: &mut Overlay, f: &mut Frame, area: Rect) {
             sel,
             top,
         } => {
-            let r = centered(area, area.width.min(54), area.height.min(18));
+            let longest = items.iter().map(|i| i.width()).max().unwrap_or(0);
+            let want = (longest + 4).max(54).min(area.width as usize);
+            let r = centered(area, want as u16, area.height.min(18));
             f.render_widget(Clear, r);
             let title = match kind {
                 PickKind::Context => tr(" elegir cluster (context) ", " pick cluster (context) "),
@@ -1605,7 +1621,7 @@ fn draw_overlay(ov: &mut Overlay, f: &mut Frame, area: Rect) {
                     if row_i == *sel {
                         st = st.bg(c_surface()).add_modifier(Modifier::BOLD);
                     }
-                    Line::styled(trunc(&label, w), st)
+                    Line::styled(trunc_mid(&label, w), st)
                 })
                 .collect();
             f.render_widget(Paragraph::new(lines), list_area);
