@@ -16,6 +16,16 @@ thread_local! {
     static CATPPUCCIN: Cell<bool> = const { Cell::new(false) };
     static EN: Cell<bool> = const { Cell::new(false) };
     static LAZY: Cell<bool> = const { Cell::new(false) };
+    static SOUND: Cell<bool> = const { Cell::new(true) };
+}
+
+pub fn sound() -> bool {
+    SOUND.get()
+}
+
+/// Disables sound for the current process (used by `--no-sound`, does not overwrite settings.toml).
+pub fn disable_sound() {
+    SOUND.set(false);
 }
 
 /// Lazy start: only the focused tab starts its session at launch (applies on next launch).
@@ -51,6 +61,7 @@ struct Saved {
     palette: Option<String>,
     lang: Option<String>,
     lazy_start: Option<bool>,
+    sound: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -68,6 +79,7 @@ pub fn load(lazy_default: bool) {
     CATPPUCCIN.set(saved.palette.as_deref() == Some("catppuccin"));
     EN.set(saved.lang.as_deref() == Some("en"));
     LAZY.set(saved.lazy_start.unwrap_or(lazy_default));
+    SOUND.set(saved.sound.unwrap_or(true));
 }
 
 fn save() -> std::io::Result<()> {
@@ -83,13 +95,14 @@ fn save() -> std::io::Result<()> {
     std::fs::write(
         p,
         format!(
-            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\n",
-            lazy()
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\n",
+            lazy(),
+            sound()
         ),
     )
 }
 
-const ROWS: usize = 4;
+const ROWS: usize = 5;
 
 pub(super) struct Menu {
     sel: usize,
@@ -112,14 +125,13 @@ impl Menu {
             KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(ROWS - 1),
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
-                if self.sel == 0 {
-                    LIGHT.set(!light());
-                } else if self.sel == 1 {
-                    EN.set(!is_en());
-                } else if self.sel == 3 {
-                    LAZY.set(!lazy());
-                } else {
-                    CATPPUCCIN.set(!catppuccin());
+                match self.sel {
+                    0 => LIGHT.set(!light()),
+                    1 => EN.set(!is_en()),
+                    2 => CATPPUCCIN.set(!catppuccin()),
+                    3 => LAZY.set(!lazy()),
+                    4 => SOUND.set(!sound()),
+                    _ => {}
                 }
                 self.error = save().err().map(|e| e.to_string());
             }
@@ -157,6 +169,14 @@ impl Menu {
                     tr("Perezoso", "Lazy")
                 } else {
                     tr("Todo", "All")
+                }),
+            ),
+            (
+                tr("Sonido", "Sound"),
+                value(if sound() {
+                    tr("Sí", "On")
+                } else {
+                    tr("No", "Off")
                 }),
             ),
         ];
@@ -202,6 +222,19 @@ impl Menu {
 mod tests {
     use super::*;
     use ratatui::style::Color;
+
+    #[test]
+    fn fifth_row_toggles_sound() {
+        let mut m = Menu::new();
+        let s = sound();
+        for _ in 0..4 {
+            m.on_key(KeyCode::Down);
+        }
+        m.on_key(KeyCode::Enter);
+        assert_eq!(sound(), !s);
+        m.on_key(KeyCode::Enter);
+        assert_eq!(sound(), s);
+    }
 
     #[test]
     fn fourth_row_toggles_lazy_start() {

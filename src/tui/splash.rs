@@ -478,7 +478,7 @@ impl Audio {
         if let Some(c) = &mut self.child
             && c.try_wait().ok().flatten().is_some()
         {
-            self.child = spawn_player(&self.path);
+            self.child = spawn_player(&self.path, "0.20");
         }
     }
 }
@@ -491,6 +491,27 @@ impl Drop for Audio {
         }
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn encode_wav(samples: &[i16], sr: usize) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&(sr as u32).to_le_bytes());
+    wav.extend_from_slice(&((sr * 2) as u32).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
 }
 
 /// Synthesizes a seamless looping retro keygen chiptune (pulse lead + fast SID arpeggio +
@@ -587,31 +608,35 @@ fn synth_keygen_wav() -> Vec<u8> {
             }
         }
 
-        let mix = (lead + arp + bass + drums).clamp(-0.95, 0.95);
+        let mix = ((lead + arp + bass + drums) * 0.50).clamp(-0.95, 0.95);
         samples.push((mix * i16::MAX as f64) as i16);
     }
 
-    let data_bytes = (samples.len() * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
-    wav.extend_from_slice(&(SR as u32).to_le_bytes());
-    wav.extend_from_slice(&((SR * 2) as u32).to_le_bytes()); // byte rate
-    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    for s in samples {
-        wav.extend_from_slice(&s.to_le_bytes());
-    }
-    wav
+    encode_wav(&samples, SR)
 }
 
-fn spawn_player(path: &std::path::Path) -> Option<Child> {
+/// Short, gentle two-note chime (C6 -> E6, ~220 ms) for agent attention notifications.
+fn synth_notify_wav() -> Vec<u8> {
+    const SR: usize = 22_050;
+    const NOTES: &[(f64, usize)] = &[(1046.5, SR / 11), (1318.5, SR / 8)];
+    let total: usize = NOTES.iter().map(|(_, n)| *n).sum();
+    let mut samples = Vec::with_capacity(total);
+    for &(hz, len) in NOTES {
+        for i in 0..len {
+            let t = i as f64 / len as f64;
+            let attack = (i as f64 / (SR as f64 * 0.008)).min(1.0);
+            let env = attack * (1.0 - t).powf(1.6);
+            let ph = (i as f64 * hz / SR as f64).fract();
+            let sine = (2.0 * std::f64::consts::PI * ph).sin();
+            let tri = 4.0 * (ph - 0.5).abs() - 1.0;
+            let s = (sine * 0.7 + tri * 0.3) * env * 0.32;
+            samples.push((s * i16::MAX as f64) as i16);
+        }
+    }
+    encode_wav(&samples, SR)
+}
+
+fn spawn_player(path: &std::path::Path, mac_vol: &str) -> Option<Child> {
     let run = |bin: &str, args: &[&str]| {
         Command::new(bin)
             .args(args)
@@ -624,23 +649,48 @@ fn spawn_player(path: &std::path::Path) -> Option<Child> {
     };
     #[cfg(target_os = "macos")]
     {
-        run("afplay", &["-v", "0.45"])
+        run("afplay", &["-v", mac_vol])
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = mac_vol;
         run("paplay", &[]).or_else(|| run("aplay", &["-q"]))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (path, run);
+        let _ = (path, mac_vol, run);
         None
     }
 }
 
+/// Plays a subtle notification sound in the background when an agent needs user attention.
+pub(super) fn play_notify() {
+    if cfg!(test) || !super::settings::sound() {
+        return;
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "copilot-hive-notify-{}-{n}.wav",
+        std::process::id()
+    ));
+    std::thread::spawn(move || {
+        if std::fs::write(&path, synth_notify_wav()).is_ok()
+            && let Some(mut child) = spawn_player(&path, "0.35")
+        {
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&path);
+    });
+}
+
 fn start_chiptune() -> Option<Audio> {
+    if !super::settings::sound() {
+        return None;
+    }
     let path = std::env::temp_dir().join(format!("copilot-hive-splash-{}.wav", std::process::id()));
     std::fs::write(&path, synth_keygen_wav()).ok()?;
-    let child = spawn_player(&path);
+    let child = spawn_player(&path, "0.20");
     if child.is_some() {
         Some(Audio { child, path })
     } else {
@@ -753,5 +803,19 @@ mod tests {
             peak > 5_000,
             "expected audible chiptune signal, got peak {peak}"
         );
+    }
+
+    #[test]
+    fn notify_wav_is_short_and_audible() {
+        let wav = synth_notify_wav();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert!(wav.len() > 44 && wav.len() < 44 + 22_050 * 2);
+        let peak = wav[44..]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(peak > 2_000, "expected audible chime, got peak {peak}");
     }
 }

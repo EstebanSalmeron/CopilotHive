@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "copilot-hive"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "ratatui",

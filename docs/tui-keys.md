@@ -1,6 +1,6 @@
 # TUI: teclas
 
-`copilot-hive tui [--config FILE] [--here]` (`--here` abre el directorio actual como pestaña extra; sin config, solo esa). Terminal mínima 60x20; el panel de agentes se oculta por debajo de 100 columnas.
+`copilot-hive tui [--config FILE] [--here] [--no-sound]` (`--here` abre el directorio actual como pestaña extra; sin config, solo esa; `--no-sound` arranca sin música ni sonidos de notificación). Terminal mínima 60x20; el panel de agentes se oculta por debajo de 100 columnas.
 
 | Modo | Tecla | Acción |
 |------|-------|--------|
@@ -33,7 +33,7 @@
 | Abrir | `~` | ir a `$HOME` |
 | Abrir | `o` / `Esc` | abrir la carpeta actual en una nueva pestaña / cerrar |
 | Normal | `U` | actualizar: si hay una versión nueva (aviso en la barra inferior), ejecuta el instalador de la release y pide reiniciar. También `copilot-hive update` desde la shell |
-| Normal | `S` | ajustes: tema (oscuro/claro), paleta (Tokyo Night/Catppuccin) e idioma (español/English); `↑↓` elegir, `Enter`/`←→` cambiar, `Esc` cerrar. Se guarda en `~/.config/copilot-hive/settings.toml` |
+| Normal | `S` | ajustes: tema (oscuro/claro), paleta (Tokyo Night/Catppuccin), idioma (español/English), inicio (todo/perezoso) y sonido (música de arranque + notificación cuando un agente pide permiso o pregunta); `↑↓` elegir, `Enter`/`←→` cambiar, `Esc` cerrar. Se guarda en `~/.config/copilot-hive/settings.toml` |
 | Normal | `M` | servidores MCP del proyecto: `↑↓` elegir, `Espacio` activar/desactivar, `Enter` aplicar, `Esc` cancelar. Se guarda por carpeta en `~/.config/copilot-hive/mcp.toml` y se aplica reiniciando el proceso ACP con `--disable-mcp-server <n>` y recargando la sesión (`session/load`); allow all y modelo se restablecen. Lista los de `~/.copilot/mcp-config.json`, `.mcp.json` y `.github/mcp.json` |
 | Normal | `p` | prompts guardados localmente (`~/.config/copilot-hive/prompts.toml`, compartidos entre proyectos): `↑↓` elegir, `Enter` aplicar al editor, `n` nuevo, `v` nuevo desde el portapapeles (luego solo pones nombre y `Enter`), `s` guardar borrador actual, `e` editar, `d` borrar, `Esc` cerrar; en el formulario `Ctrl+V` pega el portapapeles en el texto (solo macOS) |
 | Normal | `A` | allow all on/off (pide confirmación al activar; también en el modal de permiso) |

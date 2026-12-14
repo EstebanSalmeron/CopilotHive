@@ -665,8 +665,14 @@ impl App {
                     .send(acp::approve_option(&p.params).map(str::to_string));
                 t.push(Item::Note(note));
             }
-            Msg::Perm(p) => t.perm = Some(p),
-            Msg::Elicit(e) => t.elicit = Some(elicit::Prompt::new(e)),
+            Msg::Perm(p) => {
+                t.perm = Some(p);
+                splash::play_notify();
+            }
+            Msg::Elicit(e) => {
+                t.elicit = Some(elicit::Prompt::new(e));
+                splash::play_notify();
+            }
             Msg::Lines(ls) => {
                 ls.iter().for_each(|l| t.tree.apply(l));
                 if let Some(sid) = t.sid.clone() {
@@ -2290,11 +2296,14 @@ fn assign_model(t: &mut Tab, agent: &str, model: &str, path: Option<PathBuf>) {
     t.push(Item::Note(note));
 }
 
-pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool) -> Result<()> {
+pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: bool) -> Result<()> {
     if projects.is_empty() {
         bail!("no projects configured (add [[projects]] entries to the config file)");
     }
     settings::load(lazy);
+    if no_sound {
+        settings::disable_sound();
+    }
     let lazy = settings::lazy();
     let (tx, mut rx) = unbounded_channel();
     let mut tabs = vec![];
