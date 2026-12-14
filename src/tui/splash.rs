@@ -38,7 +38,7 @@ const HIVE_PATTERN: [&str; 5] = [
 ];
 
 const SWARM_DURATION: f64 = 6.5;
-const BANNER_TEXT: &str = "   By E.Salmeron and N.kruk   ";
+const BANNER_TEXT: &str = "   By E.Salmeron and N.Kruk   ";
 const DT: f64 = 0.095;
 const FRAME: Duration = Duration::from_millis(28);
 
@@ -783,7 +783,7 @@ mod tests {
         }
         let c = render(&a, t, 80, 24, Some("update hint"));
         let text: String = c.ch.iter().collect();
-        assert!(text.contains("By E.Salmeron and N.kruk"));
+        assert!(text.contains("By E.Salmeron and N.Kruk"));
         assert!(text.contains("ENTER"));
         assert!(text.contains("update hint"));
     }
