@@ -917,6 +917,21 @@ fn robot(tick: u64, working: bool) -> Vec<Line<'static>> {
         "⌁"
     };
     let c = if working { c_running() } else { c_ok() };
+    if !settings::group_nav() {
+        return vec![
+            Line::from(vec![
+                Span::styled("  ▄█", fg(c)),
+                Span::styled(ant, fg(c_attention())),
+                Span::styled("█▄", fg(c)),
+            ]),
+            Line::from(vec![
+                Span::styled("  █", fg(c)),
+                Span::styled(eyes, bold(c_attention())),
+                Span::styled("█", fg(c)),
+            ]),
+            Line::styled("  ▀█▄█▀", fg(c)),
+        ];
+    }
     vec![
         Line::from(vec![
             Span::raw("     "),
