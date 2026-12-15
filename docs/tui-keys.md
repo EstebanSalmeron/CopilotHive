@@ -53,6 +53,7 @@
 | Escribiendo | `Ctrl+S` | guarda el borrador actual como prompt local reutilizable (abre el formulario con el texto precargado) |
 | Escribiendo | `Esc` | salir del prompt (conserva el borrador); `↑↓`/`PgUp/PgDn` hacen scroll |
 | Permiso | `y` / `n` / `a` | aprobar / rechazar / aprobar siempre (`Esc` rechaza) |
+| DB · conexiones | `e` | editar la conexión seleccionada; contraseña vacía conserva la actual |
 
 `Shift+Enter` solo se distingue de `Enter` en terminales con protocolo de teclado ampliado; `Alt+Enter` y `Ctrl+J` funcionan en todas.
 

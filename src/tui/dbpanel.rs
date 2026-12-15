@@ -47,6 +47,8 @@ struct Form {
     kind: usize,
     fields: Vec<Field>,
     idx: usize,
+    /// Connection being edited; `None` when adding a new one.
+    editing: Option<Conn>,
 }
 
 const F_PROJ: usize = 0;
@@ -83,7 +85,23 @@ impl Form {
                 f("forward cmd", "", false),
             ],
             idx: 0,
+            editing: None,
         }
+    }
+
+    fn edit(projects: &[String], c: &Conn) -> Form {
+        let mut f = Form::new(projects);
+        f.proj = projects.iter().position(|p| *p == c.project).unwrap_or(0);
+        f.env = Env::ALL.iter().position(|e| *e == c.env).unwrap_or(0);
+        f.kind = Kind::ALL.iter().position(|k| *k == c.kind).unwrap_or(0);
+        f.fields[F_NAME].value = c.name.clone();
+        f.fields[F_DB].value = c.db_name.clone();
+        f.fields[F_USER].value = c.db_user.clone();
+        f.fields[F_PORT].value = c.port.to_string();
+        f.fields[F_FWD].value = c.forward.clone();
+        f.idx = F_NAME;
+        f.editing = Some(c.clone());
+        f
     }
 
     fn value(&self, i: usize) -> &str {
@@ -97,7 +115,7 @@ impl Form {
             .map_err(|_| "port must be a number")?;
         if self.value(F_DB).is_empty()
             || self.value(F_USER).is_empty()
-            || self.fields[F_PW].value.is_empty()
+            || (self.editing.is_none() && self.fields[F_PW].value.is_empty())
         {
             return Err("db_name, db_user and db_password are required".into());
         }
@@ -789,7 +807,10 @@ impl Panel {
             KeyCode::Enter if f.idx < last => f.idx += 1,
             KeyCode::Enter => match f.build() {
                 Err(e) => self.note(true, e),
-                Ok((conn, pw)) => match db::save(&conn, &pw) {
+                Ok((conn, pw)) => match match &f.editing {
+                    Some(old) => db::update(old, &conn, &pw),
+                    None => db::save(&conn, &pw),
+                } {
                     Err(e) => self.note(true, format!("{e:#}")),
                     Ok(()) => {
                         self.conns = db::load(&self.projects).unwrap_or_default();
@@ -857,6 +878,9 @@ impl Panel {
             }
             KeyCode::Tab => self.focus = Focus::Console,
             KeyCode::Char('a') => self.form = Some(Form::new(&self.projects)),
+            KeyCode::Char('e') if self.session.is_none() && !self.conns.is_empty() => {
+                self.form = Some(Form::edit(&self.projects, &self.conns[self.sel]));
+            }
             KeyCode::Char('x') => self.disconnect(),
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('y') => self.copy(),
@@ -1009,6 +1033,7 @@ impl Panel {
             Focus::Nav => vec![
                 ("Enter", tr("conectar/abrir", "connect/open")),
                 ("a", tr("añadir", "add")),
+                ("e", tr("editar", "edit")),
                 ("y", tr("copiar", "copy")),
                 ("d d", tr("borrar", "delete")),
                 ("x", tr("desconectar", "disconnect")),
@@ -1275,7 +1300,11 @@ impl Panel {
         let mut lines = vec![Line::styled(
             format!(
                 "{} · {}",
-                tr("Nueva conexión", "New connection"),
+                if form.editing.is_some() {
+                    tr("Editar conexión", "Edit connection")
+                } else {
+                    tr("Nueva conexión", "New connection")
+                },
                 self.projects.join(" + ")
             ),
             bold(c_accent()),
@@ -1291,6 +1320,10 @@ impl Panel {
                     fg(env_color(Env::ALL[form.env])),
                 ),
                 2 => (format!("‹ {} ›", Kind::ALL[form.kind].label()), fg(c_fg())),
+                F_PW if form.editing.is_some() && fl.value.is_empty() => (
+                    tr("(vacío = conservar)", "(empty = keep current)").into(),
+                    fg(c_dim()),
+                ),
                 _ if fl.secret => ("•".repeat(fl.value.chars().count()), fg(c_fg())),
                 _ => (fl.value.clone(), fg(c_fg())),
             };
@@ -1350,6 +1383,23 @@ mod tests {
         );
         f.fields[F_PORT].value = "x".into();
         assert!(f.build().is_err());
+    }
+
+    #[test]
+    fn edit_form_prefills_and_keeps_password() {
+        let old = Conn {
+            project: "p".into(),
+            name: "n".into(),
+            env: Env::Prod,
+            kind: Kind::ALL[0],
+            db_name: "db".into(),
+            db_user: "u".into(),
+            port: 6000,
+            forward: "d1".into(),
+        };
+        let f = Form::edit(&["a".to_string(), "p".to_string()], &old);
+        let (c, pw) = f.build().unwrap();
+        assert_eq!((c, pw.as_str()), (old, ""));
     }
 
     #[test]
