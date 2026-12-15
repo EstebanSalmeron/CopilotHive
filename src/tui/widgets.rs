@@ -1290,8 +1290,17 @@ fn align_row(
 /// Tree of every project: active agents first, then completed grouped by kind with spend share.
 fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
     let mut out = vec![];
-    for (i, t) in app.tabs.iter().enumerate() {
-        if i > 0 {
+    // Most recently shown project first; tabs never shown keep their configured order.
+    let mut order: Vec<usize> = (0..app.tabs.len()).collect();
+    order.sort_by_key(|&i| {
+        app.recent
+            .iter()
+            .position(|&id| id == app.tabs[i].id)
+            .unwrap_or(usize::MAX)
+    });
+    for (n, &i) in order.iter().enumerate() {
+        let t = &app.tabs[i];
+        if n > 0 {
             out.push(Line::styled(
                 format!(" {}", "─".repeat(w.saturating_sub(2))),
                 fg(c_border()),
@@ -2187,6 +2196,22 @@ mod tests {
         let mcps_txt = join(&mcps);
         assert!(mcps_txt.contains("larguisimo") && mcps_txt.contains("local"));
         assert!(!mcps_txt.contains('…'));
+    }
+
+    #[test]
+    fn sidebar_projects_ordered_by_last_shown() {
+        let mut a = app(vec![tab("aaa"), tab("bbb"), tab("ccc")]);
+        a.current = 2;
+        a.track_current();
+        a.current = 1;
+        a.track_current();
+        let text = |l: &Line| -> String { l.spans.iter().map(|s| s.content.as_ref()).collect() };
+        let heads: Vec<String> = sidebar_lines(&a, 30, 0)
+            .iter()
+            .map(text)
+            .filter(|r| r.contains("aaa") || r.contains("bbb") || r.contains("ccc"))
+            .collect();
+        assert!(heads[0].contains("bbb") && heads[1].contains("ccc") && heads[2].contains("aaa"));
     }
 
     #[test]
