@@ -28,12 +28,11 @@ pub(super) fn draw_perm(t: &Tab, f: &mut Frame, area: Rect, tick: u64, others: u
     } else {
         c_orange()
     };
-    let r = centered(area, area.width.min(80), 12);
     let tc = &p.params["toolCall"];
     let title = tc["title"]
         .as_str()
         .unwrap_or(tr("permiso solicitado", "permission requested"));
-    let w = r.width.saturating_sub(4) as usize;
+    let w = area.width.min(80).saturating_sub(4) as usize;
     let mut lines = vec![
         Line::styled(trunc(title, w), bold(c_fg())),
         Line::styled(
@@ -43,13 +42,19 @@ pub(super) fn draw_perm(t: &Tab, f: &mut Frame, area: Rect, tick: u64, others: u
         Line::default(),
     ];
     let detail = perm_detail(&p.params);
+    let mut body = Vec::new();
     for l in detail.lines().take(4) {
-        lines.extend(
+        body.extend(
             wrap(&Line::styled(l.to_string(), fg(c_orange())), w)
                 .into_iter()
                 .take(2),
         );
     }
+    // Reserve rows for the blank line, buttons and "others" notice so they are never clipped.
+    let footer = 2 + usize::from(others > 0);
+    let budget = (area.height as usize).saturating_sub(2 + lines.len() + footer);
+    body.truncate(budget);
+    lines.extend(body);
     lines.push(Line::default());
     let mut btns = vec![
         Span::styled(
@@ -81,6 +86,7 @@ pub(super) fn draw_perm(t: &Tab, f: &mut Frame, area: Rect, tick: u64, others: u
             fg(c_dim()),
         ));
     }
+    let r = centered(area, area.width.min(80), lines.len() as u16 + 2);
     f.render_widget(Clear, r);
     f.render_widget(
         Paragraph::new(lines).block(
