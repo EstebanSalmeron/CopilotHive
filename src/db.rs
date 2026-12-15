@@ -137,6 +137,20 @@ pub fn save(conn: &Conn, password: &str) -> Result<()> {
     write_store(&p, &s)
 }
 
+/// Replaces `old` with `new`; an empty `password` keeps the one stored for `old`.
+pub fn update(old: &Conn, new: &Conn, password: &str) -> Result<()> {
+    let pw = if password.is_empty() {
+        keychain_get(&old.account())?
+    } else {
+        password.to_string()
+    };
+    save(new, &pw)?;
+    if !same(old, new) {
+        remove(old)?;
+    }
+    Ok(())
+}
+
 pub fn remove(conn: &Conn) -> Result<()> {
     keychain_delete(&conn.account());
     let Some(p) = store_path() else {
