@@ -339,8 +339,8 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "DB · consola",
             tr(
-                "Enter ejecuta · Alt+Enter línea · ↑↓ PgUp/Dn · Ctrl+Y copia",
-                "Enter run · Alt+Enter newline · ↑↓ PgUp/Dn · Ctrl+Y copy",
+                "Enter ejecuta · Alt+Enter línea · ↑↓ PgUp/Dn · Ctrl+Y copia · Ctrl+L limpia",
+                "Enter run · Alt+Enter newline · ↑↓ PgUp/Dn · Ctrl+Y copy · Ctrl+L clear",
             ),
         ),
         (
