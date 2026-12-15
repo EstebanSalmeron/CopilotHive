@@ -926,6 +926,9 @@ impl Panel {
             KeyCode::Enter => self.submit_console(),
             KeyCode::Char('j') if ctrl => e.insert('\n'),
             KeyCode::Char('y') if ctrl => self.copy(),
+            KeyCode::Char('l') if ctrl => {
+                e.take();
+            }
             KeyCode::Char('u') if ctrl => e.kill_line(),
             KeyCode::Char('w') if ctrl => e.kill_word(),
             KeyCode::Char(c) if !ctrl => e.insert(c),
@@ -1043,6 +1046,7 @@ impl Panel {
                 ("Enter", tr("ejecutar", "run")),
                 ("Alt+Enter", tr("nueva línea", "newline")),
                 ("Ctrl+Y", tr("copiar", "copy")),
+                ("Ctrl+L", tr("limpiar", "clear")),
                 ("Tab", tr("resultados", "results")),
                 ("Esc", tr("lista", "list")),
             ],
@@ -1515,5 +1519,18 @@ mod tests {
         assert!(p.confirm_sql.is_some());
         p.on_key(KeyCode::Char('n'), KeyModifiers::NONE);
         assert!(p.confirm_sql.is_none() && p.rx.is_none());
+    }
+
+    #[test]
+    fn ctrl_l_clears_console() {
+        let mut p = Panel::open(vec!["x".into()]);
+        p.form = None;
+        p.focus = Focus::Console;
+        type_in(&mut p, "select 1");
+        p.on_key(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        type_in(&mut p, "from t");
+        assert!(!p.editor.is_empty());
+        p.on_key(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        assert!(p.editor.is_empty());
     }
 }

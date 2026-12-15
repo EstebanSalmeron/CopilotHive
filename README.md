@@ -119,7 +119,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | Connections | `Enter` · `a` · `d d` | Connect (starts the forward command) · add · delete |
 | Tables | `/` · `Enter` · `r` · `x` | Fuzzy filter · open (`select … limit 100`) · refresh · disconnect |
 | Console | `Enter` · `Alt+Enter`/`Ctrl+J` | Run · newline |
-| Console | `↑↓` `PgUp/PgDn` wheel · `Ctrl+Y` | Move between lines · copy results/error |
+| Console | `↑↓` `PgUp/PgDn` wheel · `Ctrl+Y` · `Ctrl+L` | Move between lines · copy results/error · clear console |
 | Results | `↑↓` `PgUp/PgDn` · `←→` · `y` | Scroll rows · scroll columns · copy as TSV |
 | Any pane | `Tab` / `Shift+Tab` | Move between list, console and results |
 | Prod | `y` | Confirm a non-read-only statement |
