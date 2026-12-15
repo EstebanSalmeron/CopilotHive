@@ -138,24 +138,15 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             || app.tabs[app.current].db.is_some()
             || app.tabs[app.current].k8s.is_some());
     let wide = area.width >= SIDEBAR_MIN_TOTAL;
-    let mut dash_block = None;
     let side_lines = (dash == Dash::Side && wide && !code_open).then(|| {
         let w = SIDEBAR_W as usize - 2;
-        let (dash_lines, block) = sidebar_build(app, w, tick);
-        dash_block = Some(block);
+        let (dash_lines, _) = sidebar_build(app, w, tick);
         (
             dash_lines,
             subagent_lines(&app.tabs[app.current], w, tick),
             mcp_lines(&app.tabs[app.current], w),
         )
     });
-    let cur_id = app.tabs[app.current].id;
-    if let Some(block) = dash_block
-        && app.dash_seen != Some(cur_id)
-    {
-        app.dash_scroll.want = Some(block);
-        app.dash_seen = Some(cur_id);
-    }
     let in_w = area.width.saturating_sub(2) as usize;
     let in_rows = app.tabs[app.current]
         .editor

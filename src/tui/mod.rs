@@ -565,8 +565,6 @@ pub struct App {
     dash: Dash,
     focus: Pane,
     dash_scroll: SideScroll,
-    /// Tab id the sidebar was last scrolled to, so switching tabs keeps it in view.
-    dash_seen: Option<usize>,
     /// Tab id to leave once the past-session scan finishes, if still shown (setting `open_recent`).
     pick_recent: Option<usize>,
     panes: Vec<(Pane, Rect)>,
@@ -2455,7 +2453,6 @@ pub async fn run(
         dash: Dash::Side,
         focus: Pane::Transcript,
         dash_scroll: SideScroll::default(),
-        dash_seen: None,
         pick_recent: pick_recent.then_some(focus),
         panes: vec![],
         help: false,
@@ -2624,8 +2621,7 @@ mod tests {
             dash: Dash::Side,
             focus: Pane::Transcript,
             dash_scroll: SideScroll::default(),
-            dash_seen: None,
-            pick_recent: None,
+                pick_recent: None,
             panes: vec![],
             help: false,
             tour: None,
