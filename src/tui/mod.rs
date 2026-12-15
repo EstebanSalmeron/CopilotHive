@@ -1396,6 +1396,9 @@ impl App {
                 t.cancel_turn();
                 return false;
             }
+            KeyCode::Up | KeyCode::Down if alt => {
+                return self.switch_sidebar(if code == KeyCode::Up { -1 } else { 1 });
+            }
             KeyCode::Char(d @ '1'..='9') if alt => {
                 self.switch(d as usize - '1' as usize);
                 return false;
@@ -2251,6 +2254,16 @@ impl App {
         false
     }
 
+    /// Cycles through all projects in the order the sidebar lists them.
+    fn switch_sidebar(&mut self, delta: isize) -> bool {
+        let order = widgets::sidebar_order(self);
+        if let Some(at) = order.iter().position(|&i| i == self.current) {
+            self.current = order[(at as isize + delta).rem_euclid(order.len() as isize) as usize];
+            self.empty_view = None;
+        }
+        false
+    }
+
     fn jump_attention(&mut self) -> bool {
         let n = self.tabs.len();
         if let Some(i) = (1..=n)
@@ -2669,6 +2682,22 @@ mod tests {
         a.on_key(key(KeyCode::Char('{')));
         assert_eq!((a.custom_empty(), a.current), (false, 1)); // wraps around
         assert_eq!(a.groups()[0], Some(multi::GROUP));
+    }
+
+    #[test]
+    fn alt_up_down_cycles_projects_in_sidebar_order() {
+        let mut a = app(vec![tab("a"), tab("b"), tab("c")]);
+        a.tabs[2].last_session = Some("2026-12-15T10:00:00Z".into());
+        a.tabs[1].last_session = Some("2026-12-14T10:00:00Z".into());
+        // sidebar order: c, b, a
+        a.current = 2;
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(a.current, 1);
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(a.current, 2); // wraps
+        a.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(a.current, 0);
     }
 
     #[test]

@@ -1288,11 +1288,17 @@ fn align_row(
 }
 
 /// Tree of every project: active agents first, then completed grouped by kind with spend share.
+/// Tab indices as listed in the sidebar: most recent real session first, never-used in config order.
+pub(super) fn sidebar_order(app: &App) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..app.tabs.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(app.tabs[i].last_session.clone()));
+    order
+}
+
 fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
     let mut out = vec![];
     // Projects with the most recent real session (a prompt) first; never-used keep configured order.
-    let mut order: Vec<usize> = (0..app.tabs.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(app.tabs[i].last_session.clone()));
+    let order = sidebar_order(app);
     for (n, &i) in order.iter().enumerate() {
         let t = &app.tabs[i];
         if n > 0 {
