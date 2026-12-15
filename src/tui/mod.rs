@@ -1305,8 +1305,8 @@ impl App {
         }
         if self.custom_empty() {
             match code {
-                KeyCode::Char('{') => return self.switch_group(-1),
-                KeyCode::Char('}') => return self.switch_group(1),
+                KeyCode::Char('{') if settings::group_nav() => return self.switch_group(-1),
+                KeyCode::Char('}') if settings::group_nav() => return self.switch_group(1),
                 KeyCode::Char('g') => self.open_multi_picker(false),
                 KeyCode::Char('G') => self.open_multi_picker(true),
                 KeyCode::Char('q') if self.tabs.iter().any(Tab::working) => {
@@ -1413,8 +1413,8 @@ impl App {
         match code {
             KeyCode::Tab | KeyCode::BackTab
                 if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
-            KeyCode::Tab => return self.switch_by(1),
-            KeyCode::BackTab => return self.switch_by(-1),
+            KeyCode::Tab if settings::group_nav() => return self.switch_by(1),
+            KeyCode::BackTab if settings::group_nav() => return self.switch_by(-1),
             KeyCode::Char('c') if ctrl => {
                 t.cancel_turn();
                 return false;
@@ -1466,8 +1466,8 @@ impl App {
                     self.handle_git_action(act);
                     return false;
                 }
-                KeyCode::Char('}') => return self.switch_group(1),
-                KeyCode::Char('{') => return self.switch_group(-1),
+                KeyCode::Char('}') if settings::group_nav() => return self.switch_group(1),
+                KeyCode::Char('{') if settings::group_nav() => return self.switch_group(-1),
                 KeyCode::Char('`' | '§') => {
                     self.toggle_last_tab();
                     return false;
@@ -1613,8 +1613,8 @@ impl App {
             KeyCode::End => self.scroll_pane_edge(self.focus, false),
             KeyCode::Char('k') => self.scroll_pane(self.focus, -1),
             KeyCode::Char('j') => self.scroll_pane(self.focus, 1),
-            KeyCode::Char('}') => return self.switch_group(1),
-            KeyCode::Char('{') => return self.switch_group(-1),
+            KeyCode::Char('}') if settings::group_nav() => return self.switch_group(1),
+            KeyCode::Char('{') if settings::group_nav() => return self.switch_group(-1),
             KeyCode::Char(']') => self.cycle_focus(1),
             KeyCode::Char('[') => self.cycle_focus(-1),
             KeyCode::Char('q') => {
@@ -2621,7 +2621,7 @@ mod tests {
             dash: Dash::Side,
             focus: Pane::Transcript,
             dash_scroll: SideScroll::default(),
-                pick_recent: None,
+            pick_recent: None,
             panes: vec![],
             help: false,
             tour: None,
