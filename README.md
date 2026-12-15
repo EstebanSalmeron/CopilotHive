@@ -15,7 +15,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **Multi-project sessions (`g`):** pick any set of open projects (they appear under the `Custom Grouping` group, always the first one in the group row, even when empty; `G` opens the saved list directly; selecting the group with `{`/`}` while it has no open sessions shows the saved ones) (or a whole group with `g` inside the picker) and start one session that can access all of them. Started sessions are remembered in `~/.config/copilot-hive/sessions.toml` and can be reopened after a restart (`Tab` inside the picker).
 - **Read-only code browser (`c`) & file finder (`Ctrl+P`):** a viewer in place of the sidebar (70% of the width, soft-wrapped; `w` toggles wrap) to browse the project's files. Identifiers with a known definition are underlined; click one to jump to it (click again to cycle through several, `Backspace`/right-click to go back). `Ctrl+P` fuzzy-finds a file across all folders of the session and opens it there. Definitions are indexed with text heuristics (no LSP).
 - **SQL console (`D` / `/db`):** a Harlequin-style panel on the right: tables/views navigator (`/` fuzzy filter), multi-line SQL console, results table (horizontal scroll, `y` copies). Postgres and MySQL via the `psql`/`mysql` CLIs (Oracle not yet). Connections are per project (group sessions aggregate their members') in `~/.config/copilot-hive/databases.toml`, one per dev/test/prod with a green/yellow/red border; passwords go to the **macOS Keychain**. Each connection can start its own port-forward command (`d1`, `t3`, `salestool.sh`, …), stopped when you close the panel; prod asks before any write; `Ctrl+C` cancels. `/db [@conn] <question>` has the agent write the SQL from the schema and runs it if it is read-only.
-- **Real-time dashboard:** sidebar panel (`d`) and full view (`s`) showing running agents, grouped completed history, spend bars, assigned vs. actual models, and tool call activity.
+- **Real-time dashboard:** sidebar panel (`d`) and full view (`s`) showing running agents, projects ordered by their last real session (a prompt; just opening one doesn't count) with its age, agents ordered by recent activity, a spinner on running subagents, grouped completed history, spend bars, assigned vs. actual models, and tool call activity.
 - **Permissions & `/fleet`:** approve or deny requests (`y`/`n`/`a`), jump to the next blocked project with `!`, toggle *allow all* (`A`), or dispatch parallel subagents with `/fleet` (`f`).
 - **Usage & monthly budget:** live AI Credits (and USD estimate) per agent, per session, and month-to-date across all projects in the header.
 - **Reusable local prompts (`p` / `Ctrl+S`):** shared prompt library stored locally in `~/.config/copilot-hive/prompts.toml`.
@@ -91,6 +91,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | Key | Action |
 |-----|--------|
 | `Tab` / `Alt+1..9` | Switch project tab within the current group |
+| `Alt+↑` / `Alt+↓` | Previous / next project in the sidebar order (all groups) |
 | `}` / `{` | Next / previous group |
 | `x` | Close the current tab (asks first if it is working; the last tab can't be closed) |
 | `g` | Multi-project session: `/` fuzzy search, `Space` pick (first = `cwd`), `a` all, `g` whole group, `c` clear, `Enter` start (always asks for an alias first; empty = none), `n` alias, `Tab` saved sessions (`Enter` open, `r` alias, `d` twice to delete) · `G` opens the saved list directly |
@@ -107,7 +108,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `m` / `e` | Change model / reasoning effort |
 | `/` | Fuzzy-jump to an open project, or reopen a folder with past sessions (`↺`) and resume one |
 | `H` / `o` | Session history / open folder in new tab |
-| `M` / `S` / `A` | MCP servers / settings (theme & language) / allow all |
+| `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
 
 ### SQL console keys (`D` / `/db`)

@@ -140,9 +140,10 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     let wide = area.width >= SIDEBAR_MIN_TOTAL;
     let side_lines = (dash == Dash::Side && wide && !code_open).then(|| {
         let w = SIDEBAR_W as usize - 2;
+        let (dash_lines, _) = sidebar_build(app, w, tick);
         (
-            sidebar_lines(app, w, tick),
-            subagent_lines(&app.tabs[app.current], w),
+            dash_lines,
+            subagent_lines(&app.tabs[app.current], w, tick),
             mcp_lines(&app.tabs[app.current], w),
         )
     });
@@ -1288,16 +1289,34 @@ fn align_row(
 }
 
 /// Tree of every project: active agents first, then completed grouped by kind with spend share.
+/// Tab indices as listed in the sidebar: most recent real session first, never-used in config order.
+pub(super) fn sidebar_order(app: &App) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..app.tabs.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(app.tabs[i].last_session.clone()));
+    order
+}
+
+#[cfg(test)]
 fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
+    sidebar_build(app, w, tick).0
+}
+
+/// Sidebar lines plus the `(start, len)` line range of the current tab's block.
+fn sidebar_build(app: &App, w: usize, tick: u64) -> (Vec<Line<'static>>, (usize, usize)) {
     let mut out = vec![];
-    for (i, t) in app.tabs.iter().enumerate() {
-        if i > 0 {
+    let mut cur_range = (0, 0);
+    // Projects with the most recent real session (a prompt) first; never-used keep configured order.
+    let order = sidebar_order(app);
+    for (n, &i) in order.iter().enumerate() {
+        let t = &app.tabs[i];
+        if n > 0 {
             out.push(Line::styled(
                 format!(" {}", "─".repeat(w.saturating_sub(2))),
                 fg(c_border()),
             ));
         }
         let cur = i == app.current;
+        let block_start = out.len();
         let total_tk = t.tree.total_tokens();
         let total_nano = total_tk.nano_aiu;
         let total = total_tk.credits();
@@ -1308,7 +1327,7 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
                 if cur { bold(c_accent()) } else { bold(c_fg()) },
             ),
         ];
-        let head_right = if total_nano > 0 {
+        let mut head_right = if total_nano > 0 {
             vec![Span::styled(
                 format!("{total:.1} cr · ${:.2}", total * 0.01),
                 fg(c_orange()),
@@ -1316,6 +1335,9 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
         } else {
             vec![Span::styled(tr("sin uso", "idle"), fg(c_dim()))]
         };
+        if let Some(ago) = t.last_session.as_deref().and_then(crate::history::ago) {
+            head_right.push(Span::styled(format!(" · {ago}"), fg(c_dim())));
+        }
         out.extend(align_row(head_left, head_right, w, cur.then(c_surface)));
         if t.perm.is_some() {
             out.extend(wrap(
@@ -1341,19 +1363,20 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             .iter()
             .filter(|a| a.status == Status::Running)
             .collect();
-        let mut by_kind: std::collections::BTreeMap<&str, (usize, u64, bool)> =
+        let mut by_kind: std::collections::BTreeMap<&str, (usize, u64, bool, u64)> =
             std::collections::BTreeMap::new();
         for a in t.tree.agents.iter().filter(|a| a.status != Status::Running) {
-            let e = by_kind.entry(a.kind.as_str()).or_insert((0, 0, true));
+            let e = by_kind.entry(a.kind.as_str()).or_insert((0, 0, true, 0));
             e.0 += 1;
+            e.3 = e.3.max(a.last_seq);
             e.1 = e.1.saturating_add(a.tokens.nano_aiu);
             e.2 &= a.status == Status::Cancelled;
         }
-        let mut groups: Vec<(&str, usize, u64, bool)> = by_kind
+        let mut groups: Vec<(&str, usize, u64, bool, u64)> = by_kind
             .into_iter()
-            .map(|(k, (n, nano, canc))| (k, n, nano, canc))
+            .map(|(k, (n, nano, canc, seq))| (k, n, nano, canc, seq))
             .collect();
-        groups.sort_by_key(|&(kind, _, nano, _)| (kind != "main", std::cmp::Reverse(nano), kind));
+        groups.sort_by_key(|&(kind, _, _, _, seq)| (kind != "main", std::cmp::Reverse(seq), kind));
 
         let total_rows = running.len() + groups.len();
         for (j, a) in running.iter().enumerate() {
@@ -1384,7 +1407,7 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             }
         }
 
-        for (k, (kind, count, group_nano, all_cancelled)) in groups.iter().enumerate() {
+        for (k, (kind, count, group_nano, all_cancelled, _)) in groups.iter().enumerate() {
             let last = k + 1 == groups.len();
             let (icon, ic) = if *all_cancelled {
                 ("✖", c_error())
@@ -1420,23 +1443,36 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             };
             out.extend(align_row(left, right, w, None));
         }
+        if cur {
+            cur_range = (block_start, out.len() - block_start);
+        }
     }
-    out
+    (out, cur_range)
 }
 
-fn subagent_lines(t: &Tab, w: usize) -> Vec<Line<'static>> {
-    t.defs
-        .iter()
-        .filter(|d| !d.builtin)
+fn subagent_lines(t: &Tab, w: usize, tick: u64) -> Vec<Line<'static>> {
+    let stats = t.tree.stats();
+    let seq = |name: &str| {
+        stats
+            .iter()
+            .find(|k| k.kind == name)
+            .map_or(0, |k| k.last_seq)
+    };
+    let mut defs: Vec<_> = t.defs.iter().filter(|d| !d.builtin).collect();
+    defs.sort_by_key(|d| std::cmp::Reverse(seq(&d.name)));
+    defs.into_iter()
         .flat_map(|d| {
+            let running = stats.iter().any(|k| k.kind == d.name && k.running > 0);
+            let icon = if running { spinner(tick) } else { "◈" };
             let text = if let Some(m) = t.assigned.get(&d.name).filter(|m| !m.is_empty()) {
-                format!(" ◈ {} · 🔒 {m}", d.name)
+                format!(" {icon} {} · 🔒 {m}", d.name)
             } else if let Some(m) = d.model.as_deref().filter(|m| !m.is_empty()) {
-                format!(" ◈ {} · {m}", d.name)
+                format!(" {icon} {} · {m}", d.name)
             } else {
-                format!(" ◈ {}", d.name)
+                format!(" {icon} {}", d.name)
             };
-            wrap(&Line::styled(text, fg(c_fg())), w)
+            let c = if running { c_running() } else { c_fg() };
+            wrap(&Line::styled(text, fg(c)), w)
         })
         .collect()
 }
@@ -1499,6 +1535,9 @@ fn draw_side_box(
     let inner_h = blk.inner(area).height as usize;
     let total = lines.len();
     scroll.sync(total, inner_h);
+    if let Some((s, l)) = scroll.want.take() {
+        scroll.reveal(s, l);
+    }
     let start = scroll.off;
     let end = (start + inner_h).min(total);
     if total > inner_h && inner_h > 0 {
@@ -2165,7 +2204,7 @@ mod tests {
         assert!(dash_txt.contains("del-repositorio"));
         assert!(dash_txt.contains("del_proyecto"));
 
-        let subs = subagent_lines(&a.tabs[0], 24);
+        let subs = subagent_lines(&a.tabs[0], 24, 0);
         assert!(subs.len() > 1);
         let subs_txt = join(&subs);
         assert!(subs_txt.contains("distribuidos") && subs_txt.contains("claude-sonnet-4.5"));
@@ -2176,6 +2215,45 @@ mod tests {
         let mcps_txt = join(&mcps);
         assert!(mcps_txt.contains("larguisimo") && mcps_txt.contains("local"));
         assert!(!mcps_txt.contains('…'));
+    }
+
+    #[test]
+    fn sidebar_scroll_follows_current_tab() {
+        let tabs: Vec<Tab> = (0..30).map(|i| tab(&format!("p{i:02}"))).collect();
+        let mut a = app(tabs);
+        let (_, (start, len)) = sidebar_build(&a, 30, 0);
+        let mut s = SideScroll::default();
+        s.sync(100, 10);
+        a.current = 25;
+        let (_, (start2, len2)) = sidebar_build(&a, 30, 0);
+        assert!(start2 > start && len == len2);
+        s.reveal(start2, len2);
+        assert!(s.off <= start2 && start2 + len2 <= s.off + s.height);
+        s.reveal(start, len);
+        assert_eq!(s.off, start);
+    }
+
+    #[test]
+    fn sidebar_projects_ordered_by_last_session_not_by_opening() {
+        let mut a = app(vec![tab("aaa"), tab("bbb"), tab("ccc"), tab("ddd")]);
+        a.tabs[2].last_session = Some("2026-12-14T10:00:00Z".into());
+        a.tabs[1].last_session = Some("2026-12-15T10:00:00Z".into());
+        a.current = 3;
+        a.track_current();
+        let text = |l: &Line| -> String { l.spans.iter().map(|s| s.content.as_ref()).collect() };
+        let heads: Vec<String> = sidebar_lines(&a, 40, 0)
+            .iter()
+            .map(text)
+            .filter(|r| ["aaa", "bbb", "ccc", "ddd"].iter().any(|n| r.contains(n)))
+            .collect();
+        let names: Vec<&str> = ["aaa", "bbb", "ccc", "ddd"]
+            .into_iter()
+            .map(|n| (heads.iter().position(|h| h.contains(n)).unwrap(), n))
+            .fold(vec![""; 4], |mut v, (i, n)| {
+                v[i] = n;
+                v
+            });
+        assert_eq!(names, ["bbb", "ccc", "aaa", "ddd"]);
     }
 
     #[test]
@@ -2233,7 +2311,8 @@ mod tests {
         let test_idx = rows.iter().position(|r| r.contains("tester ×2")).unwrap();
         let rev_idx = rows.iter().position(|r| r.contains("✖ reviewer")).unwrap();
         assert!(run_idx < tool_idx && tool_idx < main_idx);
-        assert!(main_idx < dev_idx && dev_idx < test_idx && test_idx < rev_idx);
+        // Completed groups: main first, then most recently active.
+        assert!(main_idx < rev_idx && rev_idx < test_idx && test_idx < dev_idx);
         assert!(rows[run_idx].contains("1.0 cr"));
         assert!(rows[tool_idx].starts_with(" │ "));
         assert!(rows[dev_idx].contains('▰') && rows[dev_idx].ends_with("6.0 cr"));

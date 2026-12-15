@@ -202,6 +202,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             tr("siguiente / anterior proyecto", "next / previous project"),
         ),
         (
+            "Alt+↑ / Alt+↓",
+            tr(
+                "proyecto anterior / siguiente del sidebar",
+                "previous / next project in the sidebar",
+            ),
+        ),
+        (
             "Alt+1..9",
             tr("ir al proyecto n del grupo", "go to project n of the group"),
         ),
@@ -388,8 +395,8 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "S",
             tr(
-                "ajustes: tema (oscuro/claro) e idioma",
-                "settings: theme (dark/light) and language",
+                "ajustes: tema, idioma, proyecto inicial y más",
+                "settings: theme, language, startup project and more",
             ),
         ),
         (

@@ -38,7 +38,7 @@ impl DashRow {
     }
 }
 
-/// Union of discovered definitions and observed agent types, running first.
+/// Union of discovered definitions and observed agent types, running first, then most recently active.
 pub fn rows(t: &Tab) -> Vec<DashRow> {
     let mut stats = t.tree.stats();
     let mut out: Vec<DashRow> = vec![];
@@ -72,6 +72,7 @@ pub fn rows(t: &Tab) -> Vec<DashRow> {
             r.name != "main",
             r.state != State::Running,
             r.stats.runs == 0,
+            std::cmp::Reverse(r.stats.last_seq),
             r.name.clone(),
         )
     });
@@ -316,5 +317,21 @@ mod tests {
                 .any(|r| r.name == "custom-x" && r.state == State::Running)
         );
         assert!(r.last().is_some_and(|r| r.state == State::Available));
+    }
+
+    #[test]
+    fn rows_sort_most_recently_active_first() {
+        let mut t = tab("p");
+        for l in [
+            r#"{"type":"subagent.started","agentId":"a","data":{"agentType":"zeta"}}"#,
+            r#"{"type":"subagent.completed","agentId":"a","data":{}}"#,
+            r#"{"type":"subagent.started","agentId":"b","data":{"agentType":"alpha"}}"#,
+            r#"{"type":"subagent.completed","agentId":"b","data":{}}"#,
+            r#"{"type":"tool.execution_start","agentId":"a","data":{"toolName":"x","toolCallId":"1"}}"#,
+        ] {
+            t.tree.apply(l);
+        }
+        let names: Vec<_> = rows(&t).into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["main", "zeta", "alpha"]);
     }
 }

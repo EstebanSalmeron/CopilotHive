@@ -5,6 +5,7 @@
 | Modo | Tecla | Acción |
 |------|-------|--------|
 | Global | `Tab` / `Shift+Tab`, `Alt+1..9` | cambiar de proyecto dentro del grupo actual (el borrador se conserva por pestaña) |
+| Global | `Alt+↑` / `Alt+↓` | proyecto anterior / siguiente en el orden del sidebar (último prompt real primero; abrir una pestaña no cuenta) |
 | Normal | `}` / `{` | grupo siguiente / anterior (salta a su primera pestaña); sin efecto si no hay grupos. La barra muestra una fila con todos los grupos (nº de proyectos, `●` si trabajan, `!` rojo si hay un permiso pendiente; `!` salta a él) y, debajo, las pestañas del grupo actual (la barra se desplaza para mantener visible la activa) |
 | Global | `Ctrl+C` | cancelar el turno en curso (`session/cancel`) |
 | Normal | `Enter` / `i` | escribir un prompt |
@@ -33,7 +34,7 @@
 | Abrir | `~` | ir a `$HOME` |
 | Abrir | `o` / `Esc` | abrir la carpeta actual en una nueva pestaña / cerrar |
 | Normal | `U` | actualizar: si hay una versión nueva (aviso en la barra inferior), ejecuta el instalador de la release y pide reiniciar. También `copilot-hive update` desde la shell |
-| Normal | `S` | ajustes: tema (oscuro/claro), paleta (Tokyo Night/Catppuccin), idioma (español/English), inicio (todo/perezoso), estilo de las líneas de comandos (gris, gris cursiva, ámbar, cian, púrpura, naranja; por defecto gris) y sonido (música de arranque + notificación cuando un agente pide permiso o pregunta); `↑↓` elegir, `Enter`/`←→` cambiar, `Esc` cerrar. Se guarda en `~/.config/copilot-hive/settings.toml` |
+| Normal | `S` | ajustes: tema (oscuro/claro), paleta (Tokyo Night/Catppuccin), idioma (español/English), inicio (todo/perezoso), proyecto al abrir (primero/reciente: el de la última sesión real; por defecto primero; `--here` manda), estilo de las líneas de comandos (gris, gris cursiva, ámbar, cian, púrpura, naranja; por defecto gris) y sonido (música de arranque + notificación cuando un agente pide permiso o pregunta); `↑↓` elegir, `Enter`/`←→` cambiar, `Esc` cerrar. Se guarda en `~/.config/copilot-hive/settings.toml` |
 | Normal | `M` | servidores MCP del proyecto: `↑↓` elegir, `Espacio` activar/desactivar, `Enter` aplicar, `Esc` cancelar. Se guarda por carpeta en `~/.config/copilot-hive/mcp.toml` y se aplica reiniciando el proceso ACP con `--disable-mcp-server <n>` y recargando la sesión (`session/load`); allow all y modelo se restablecen. Lista los de `~/.copilot/mcp-config.json`, `.mcp.json` y `.github/mcp.json` |
 | Normal | `p` | prompts guardados localmente (`~/.config/copilot-hive/prompts.toml`, compartidos entre proyectos): `↑↓` elegir, `Enter` aplicar al editor, `n` nuevo, `v` nuevo desde el portapapeles (luego solo pones nombre y `Enter`), `s` guardar borrador actual, `e` editar, `d` borrar, `Esc` cerrar; en el formulario `Ctrl+V` pega el portapapeles en el texto (solo macOS) |
 | Normal | `A` | allow all on/off (pide confirmación al activar; también en el modal de permiso) |

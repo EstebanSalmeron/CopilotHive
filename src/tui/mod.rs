@@ -72,6 +72,7 @@ enum Msg {
     Open(open::Loaded),
     Git(git::Loaded),
     MonthUsage(HashMap<String, u64>),
+    LastPrompts(HashMap<String, String>),
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -156,6 +157,8 @@ struct Tab {
     /// `(folder, branch)` for `cwd` and each extra dir inside a git repo, refreshed about once a second.
     branches: Vec<(String, String)>,
     sid: Option<String>,
+    /// ISO timestamp of the last user prompt in this project (opened-only sessions don't count).
+    last_session: Option<String>,
     items: Vec<Item>,
     rev: u64,
     cache: Option<Cache>,
@@ -255,6 +258,7 @@ impl Tab {
             cwd: String::new(),
             branches: vec![],
             sid: None,
+            last_session: None,
             items: vec![],
             rev: 0,
             cache: None,
@@ -493,12 +497,23 @@ struct SideScroll {
     off: usize,
     max: usize,
     height: usize,
+    /// `(start, len)` of a line range to bring into view on the next draw.
+    want: Option<(usize, usize)>,
 }
 
 impl SideScroll {
     fn sync(&mut self, total: usize, height: usize) {
         self.height = height;
         self.max = total.saturating_sub(height);
+        self.off = self.off.min(self.max);
+    }
+
+    fn reveal(&mut self, start: usize, len: usize) {
+        if start < self.off {
+            self.off = start;
+        } else if start + len > self.off + self.height {
+            self.off = (start + len).saturating_sub(self.height).min(start);
+        }
         self.off = self.off.min(self.max);
     }
 
@@ -550,6 +565,8 @@ pub struct App {
     dash: Dash,
     focus: Pane,
     dash_scroll: SideScroll,
+    /// Tab id to leave once the past-session scan finishes, if still shown (setting `open_recent`).
+    pick_recent: Option<usize>,
     panes: Vec<(Pane, Rect)>,
     help: bool,
     tour: Option<tour::Tour>,
@@ -628,6 +645,27 @@ impl App {
             self.month_loaded = true;
             return;
         }
+        if let Msg::LastPrompts(map) = m {
+            for t in &mut self.tabs {
+                if let Some(ts) = map
+                    .get(&t.cwd)
+                    .filter(|ts| Some(*ts) > t.last_session.as_ref())
+                {
+                    t.last_session = Some(ts.clone());
+                }
+            }
+            if let Some(id) = self.pick_recent.take()
+                && self.tabs[self.current].id == id
+                && let Some(i) = widgets::sidebar_order(self)
+                    .into_iter()
+                    .find(|&i| self.tabs[i].last_session.is_some())
+            {
+                self.current = i;
+                self.empty_view = None;
+                self.track_current();
+            }
+            return;
+        }
         if let Msg::History(ev) = m {
             if let Some(h) = &mut self.history {
                 h.on_loaded(ev);
@@ -675,6 +713,9 @@ impl App {
             }
             Msg::Lines(ls) => {
                 ls.iter().for_each(|l| t.tree.apply(l));
+                if t.tree.last_prompt > t.last_session {
+                    t.last_session.clone_from(&t.tree.last_prompt);
+                }
                 if let Some(sid) = t.sid.clone() {
                     let n = t.tree.month_nano_aiu;
                     self.record_month(sid, n);
@@ -720,6 +761,7 @@ impl App {
             | Msg::Open(_)
             | Msg::Git(_)
             | Msg::MonthUsage(_)
+            | Msg::LastPrompts(_)
             | Msg::NewVersion(_)
             | Msg::Updated(_) => {}
         }
@@ -1376,6 +1418,9 @@ impl App {
             KeyCode::Char('c') if ctrl => {
                 t.cancel_turn();
                 return false;
+            }
+            KeyCode::Up | KeyCode::Down if alt => {
+                return self.switch_sidebar(if code == KeyCode::Up { -1 } else { 1 });
             }
             KeyCode::Char(d @ '1'..='9') if alt => {
                 self.switch(d as usize - '1' as usize);
@@ -2232,6 +2277,16 @@ impl App {
         false
     }
 
+    /// Cycles through all projects in the order the sidebar lists them.
+    fn switch_sidebar(&mut self, delta: isize) -> bool {
+        let order = widgets::sidebar_order(self);
+        if let Some(at) = order.iter().position(|&i| i == self.current) {
+            self.current = order[(at as isize + delta).rem_euclid(order.len() as isize) as usize];
+            self.empty_view = None;
+        }
+        false
+    }
+
     fn jump_attention(&mut self) -> bool {
         let n = self.tabs.len();
         if let Some(i) = (1..=n)
@@ -2296,7 +2351,13 @@ fn assign_model(t: &mut Tab, agent: &str, model: &str, path: Option<PathBuf>) {
     t.push(Item::Note(note));
 }
 
-pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: bool) -> Result<()> {
+/// `focus`: tab to open on (`--here`); `None` uses the first project, or the most recent one if enabled.
+pub async fn run(
+    projects: Vec<Project>,
+    focus: Option<usize>,
+    lazy: bool,
+    no_sound: bool,
+) -> Result<()> {
     if projects.is_empty() {
         bail!("no projects configured (add [[projects]] entries to the config file)");
     }
@@ -2305,6 +2366,8 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
         settings::disable_sound();
     }
     let lazy = settings::lazy();
+    let pick_recent = focus.is_none() && settings::open_recent();
+    let focus = focus.unwrap_or(0);
     let (tx, mut rx) = unbounded_channel();
     let mut tabs = vec![];
     for (i, p) in projects.iter().enumerate() {
@@ -2352,6 +2415,23 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
             let _ = tx.send((0, Msg::MonthUsage(map)));
         });
     }
+    {
+        let tx = tx.clone();
+        let cwds: Vec<String> = tabs.iter().map(|t| t.cwd.clone()).collect();
+        tokio::task::spawn_blocking(move || {
+            let mut map = crate::history::root()
+                .map(|r| crate::history::last_prompts(&r))
+                .unwrap_or_default();
+            // Copilot records the folder as given; tabs hold it canonicalized.
+            for (cwd, ts) in map.clone() {
+                if let Ok(c) = std::fs::canonicalize(&cwd) {
+                    map.entry(c.to_string_lossy().into_owned()).or_insert(ts);
+                }
+            }
+            map.retain(|k, _| cwds.contains(k));
+            let _ = tx.send((0, Msg::LastPrompts(map)));
+        });
+    }
     let (splash_tx, splash_rx) = std::sync::mpsc::channel();
     {
         let tx = tx.clone();
@@ -2373,6 +2453,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
         dash: Dash::Side,
         focus: Pane::Transcript,
         dash_scroll: SideScroll::default(),
+        pick_recent: pick_recent.then_some(focus),
         panes: vec![],
         help: false,
         tour: None,
@@ -2540,6 +2621,7 @@ mod tests {
             dash: Dash::Side,
             focus: Pane::Transcript,
             dash_scroll: SideScroll::default(),
+                pick_recent: None,
             panes: vec![],
             help: false,
             tour: None,
@@ -2633,6 +2715,53 @@ mod tests {
         a.on_key(key(KeyCode::Char('{')));
         assert_eq!((a.custom_empty(), a.current), (false, 1)); // wraps around
         assert_eq!(a.groups()[0], Some(multi::GROUP));
+    }
+
+    #[test]
+    fn alt_up_down_cycles_projects_in_sidebar_order() {
+        let mut a = app(vec![tab("a"), tab("b"), tab("c")]);
+        a.tabs[2].last_session = Some("2026-12-15T10:00:00Z".into());
+        a.tabs[1].last_session = Some("2026-12-14T10:00:00Z".into());
+        // sidebar order: c, b, a
+        a.current = 2;
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(a.current, 1);
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(a.current, 2); // wraps
+        a.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(a.current, 0);
+    }
+
+    #[test]
+    fn open_recent_switches_once_scan_arrives_unless_user_moved() {
+        let scan = || {
+            Msg::LastPrompts(HashMap::from([
+                ("/b".to_string(), "2026-12-15T10:00:00Z".to_string()),
+                ("/c".to_string(), "2026-12-14T10:00:00Z".to_string()),
+            ]))
+        };
+        let mk = || {
+            let mut a = app(vec![tab("a"), tab("b"), tab("c")]);
+            a.tabs[1].cwd = "/b".into();
+            a.tabs[2].cwd = "/c".into();
+            a.pick_recent = Some(a.tabs[0].id);
+            a
+        };
+        let mut a = mk();
+        a.on_msg(0, scan());
+        assert_eq!(a.current, 1);
+        assert_eq!(a.recent[0], a.tabs[1].id);
+
+        let mut a = mk();
+        a.current = 2; // user already moved
+        a.on_msg(0, scan());
+        assert_eq!(a.current, 2);
+
+        let mut a = mk();
+        a.pick_recent = None; // setting off
+        a.on_msg(0, scan());
+        assert_eq!(a.current, 0);
     }
 
     #[test]
