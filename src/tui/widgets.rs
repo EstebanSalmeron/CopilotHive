@@ -154,8 +154,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         .0
         .len()
         .clamp(1, 6) as u16;
+    let header_h = if settings::group_nav() { 7 } else { 5 };
     let [header, _, info, _, body, input, status] = Layout::vertical([
-        Constraint::Length(7),
+        Constraint::Length(header_h),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -497,16 +498,12 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
     let [left, right] =
         Layout::horizontal([Constraint::Length(11), Constraint::Min(10)]).areas(cmd_inner);
     f.render_widget(Paragraph::new(robot(tick, working > 0)), left);
-    f.render_widget(
-        Paragraph::new(vec![
-            quip_line,
-            Line::default(),
-            summary,
-            windowed(group_items, group_active, right.width as usize),
-            windowed(tab_items, tab_active, right.width as usize),
-        ]),
-        right,
-    );
+    let mut lines = vec![quip_line, Line::default(), summary];
+    if settings::group_nav() {
+        lines.push(windowed(group_items, group_active, right.width as usize));
+        lines.push(windowed(tab_items, tab_active, right.width as usize));
+    }
+    f.render_widget(Paragraph::new(lines), right);
 
     if patrol_box_w > 0 {
         let pending_perm = app.tabs.iter().any(Tab::needs_attention);
