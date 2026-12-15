@@ -2353,28 +2353,14 @@ fn agent_command(q: &str) -> Option<Option<String>> {
         return Some(None);
     }
     let task = task.trim();
-    let head = settings::tr(
-        "Delega esto en el agente personalizado",
-        "Delegate this to the custom agent",
-    );
-    let how = settings::tr(
-        "llamando a la herramienta `task` con agent_type",
-        "by calling the `task` tool with agent_type",
-    );
-    let ns = settings::tr(
-        "o su id con prefijo de plugin si aparece así",
-        "or its plugin-prefixed id if it is listed that way",
-    );
-    let not = settings::tr(
-        "Ejecútalo como subagente; no uses tú mismo sus herramientas (p. ej. MCP).",
-        "Run it as a subagent; do not use its tools (e.g. MCP) yourself.",
-    );
-    let task_label = settings::tr("Tarea", "Task");
-    let mut out = format!("{head} \"{name}\" {how} \"{name}\" ({ns}). {not}");
-    if !task.is_empty() {
-        out.push_str(&format!(" {task_label}: {task}"));
-    }
-    Some(Some(out))
+    Some(Some(if task.is_empty() {
+        format!(
+            "{} {name}.",
+            settings::tr("Usa el subagente", "Use the subagent")
+        )
+    } else {
+        format!("{}{task}", subagent_prompt(name))
+    }))
 }
 
 /// Persists a mandatory subagent model in the Copilot user settings and records it.
@@ -2764,8 +2750,7 @@ mod tests {
         let p = agent_command("/agent atlas lista las tablas")
             .flatten()
             .unwrap();
-        assert!(p.contains("agent_type \"atlas\""));
-        assert!(p.ends_with("lista las tablas"));
+        assert!(p.contains("atlas") && p.ends_with("lista las tablas"));
         assert!(
             agent_command("/agent atlas")
                 .flatten()
