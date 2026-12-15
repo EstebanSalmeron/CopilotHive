@@ -57,6 +57,7 @@ const F_USER: usize = 5;
 const F_PW: usize = 6;
 const F_PORT: usize = 7;
 const F_FWD: usize = 8;
+const F_CTX: usize = 9;
 const CHOICE_FIELDS: usize = 3;
 
 impl Form {
@@ -81,6 +82,7 @@ impl Form {
                 f("db_password", "", true),
                 f("port", "5433", false),
                 f("forward cmd", "", false),
+                f("kube context", "", false),
             ],
             idx: 0,
         }
@@ -115,6 +117,7 @@ impl Form {
             db_user: self.value(F_USER).into(),
             port,
             forward: self.value(F_FWD).into(),
+            kube_context: self.value(F_CTX).into(),
         };
         Ok((conn, self.fields[F_PW].value.clone()))
     }
@@ -535,7 +538,10 @@ impl Panel {
         std::thread::spawn(move || {
             let res = (|| {
                 match &tn {
-                    Some(t) => t.wait_ready(c.port, Duration::from_secs(45))?,
+                    Some(t) => {
+                        t.wait_ready(c.port, Duration::from_secs(45))?;
+                        t.verify_context(&c.kube_context, c.env)?;
+                    }
                     None if !db::port_open(c.port) => {
                         anyhow::bail!(
                             "nothing listens on port {} (no forward command set)",
@@ -1396,6 +1402,7 @@ mod tests {
             db_user: "u".into(),
             port: 1,
             forward: String::new(),
+            kube_context: String::new(),
         };
         p.conns = vec![
             c("listing", Env::Prod),
@@ -1432,6 +1439,7 @@ mod tests {
                 db_user: "u".into(),
                 port: 1,
                 forward: String::new(),
+                kube_context: String::new(),
             },
             password: String::new(),
             tunnel: None,
@@ -1458,6 +1466,7 @@ mod tests {
                 db_user: "u".into(),
                 port: 1,
                 forward: String::new(),
+                kube_context: String::new(),
             },
             password: String::new(),
             tunnel: None,

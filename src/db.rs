@@ -68,12 +68,27 @@ pub struct Conn {
     /// Shell command that opens the tunnel to `localhost:<port>` (e.g. `d1`); empty = already reachable.
     #[serde(default)]
     pub forward: String,
+    /// Expected kubectl context once the forward command has run; empty = no check.
+    #[serde(default)]
+    pub kube_context: String,
 }
 
 impl Conn {
     pub fn account(&self) -> String {
         format!("{}/{}/{}", self.project, self.name, self.env.label())
     }
+}
+
+fn current_kube_context() -> Result<String> {
+    let out = Command::new("kubectl")
+        .args(["config", "current-context"])
+        .stdin(Stdio::null())
+        .output()
+        .context("could not run kubectl")?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -312,6 +327,25 @@ impl Tunnel {
                 );
             }
             std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// Fails (and stops the tunnel) unless kubectl's current context is `expected`; empty = skip.
+    pub fn verify_context(&self, expected: &str, env: Env) -> Result<()> {
+        if expected.is_empty() {
+            return Ok(());
+        }
+        let actual = current_kube_context();
+        match actual {
+            Ok(a) if a == expected => Ok(()),
+            other => {
+                self.stop();
+                let got = other.unwrap_or_else(|e| format!("<unknown: {e:#}>"));
+                bail!(
+                    "wrong kube context for {}: expected `{expected}`, active `{got}`. Tunnel stopped; nothing was queried.",
+                    env.label()
+                )
+            }
         }
     }
 
@@ -709,6 +743,12 @@ mod tests {
     }
 
     #[test]
+    fn empty_expected_context_skips_check() {
+        let t = Tunnel::start("sleep 0").unwrap();
+        assert!(t.verify_context("", Env::Dev).is_ok());
+    }
+
+    #[test]
     fn read_only_guard() {
         assert!(is_read_only("select 1; select 2"));
         assert!(is_read_only("  WITH x AS (select 1) select * from x"));
@@ -742,6 +782,7 @@ mod tests {
             db_user: "u".into(),
             port: 5433,
             forward: String::new(),
+            kube_context: String::new(),
         };
         assert_eq!(c.account(), "proj/style/prod");
     }
