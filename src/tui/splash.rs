@@ -468,24 +468,33 @@ fn render(a: &Anim, t: f64, w: usize, h: usize, hint: Option<&str>) -> Canvas {
     c
 }
 
+const SYNTH_SR: usize = 22_050;
+const LOOP_SAMPLES: usize = 64 * 4 * (SYNTH_SR / 10);
+/// Extra samples at both ends of the file that cross-fade consecutive copies.
+const FADE_SAMPLES: usize = SYNTH_SR / 5;
+
 struct Audio {
-    child: Option<Child>,
+    children: Vec<Child>,
     path: PathBuf,
+    next_at: Instant,
 }
 
 impl Audio {
+    /// Starts the next copy `LOOP_SAMPLES` after the previous one, so its fade-in overlaps the
+    /// previous copy's fade-out tail instead of waiting for the player to exit.
     fn keep_looping(&mut self) {
-        if let Some(c) = &mut self.child
-            && c.try_wait().ok().flatten().is_some()
-        {
-            self.child = spawn_player(&self.path, "0.20");
+        self.children
+            .retain_mut(|c| c.try_wait().ok().flatten().is_none());
+        if Instant::now() >= self.next_at {
+            self.next_at += Duration::from_secs_f64(LOOP_SAMPLES as f64 / SYNTH_SR as f64);
+            self.children.extend(spawn_player(&self.path, "0.20"));
         }
     }
 }
 
 impl Drop for Audio {
     fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
+        for c in &mut self.children {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -517,11 +526,10 @@ fn encode_wav(samples: &[i16], sr: usize) -> Vec<u8> {
 /// Synthesizes a seamless looping retro keygen chiptune (pulse lead + fast SID arpeggio +
 /// triangle bass + drums) into a 16-bit mono 22050 Hz WAV buffer with zero external dependencies.
 fn synth_keygen_wav() -> Vec<u8> {
-    const SR: usize = 22_050;
+    const SR: usize = SYNTH_SR;
     const STEP_SAMPLES: usize = SR / 10; // 150 BPM -> 100 ms per 16th note
     const LOOP_STEPS: usize = 64; // 4 bars = 6.4 s
-    const REPEATS: usize = 4; // 25.6 s gapless before player respawn
-    const TOTAL: usize = LOOP_STEPS * REPEATS * STEP_SAMPLES;
+    const TOTAL: usize = LOOP_SAMPLES + FADE_SAMPLES;
 
     let midi_hz = |m: u8| 440.0_f64 * 2.0_f64.powf((m as f64 - 69.0) / 12.0);
     // 8 half-bars: Am, F, C, G, Am, F, G, E7 (loops cleanly back to Am)
@@ -608,7 +616,13 @@ fn synth_keygen_wav() -> Vec<u8> {
             }
         }
 
-        let mix = ((lead + arp + bass + drums) * 0.50).clamp(-0.95, 0.95);
+        let mut mix = ((lead + arp + bass + drums) * 0.50).clamp(-0.95, 0.95);
+        // The tail continues the loop, so fading it out while the next copy fades in is seamless.
+        if i < FADE_SAMPLES {
+            mix *= i as f64 / FADE_SAMPLES as f64;
+        } else if i >= LOOP_SAMPLES {
+            mix *= (TOTAL - i) as f64 / FADE_SAMPLES as f64;
+        }
         samples.push((mix * i16::MAX as f64) as i16);
     }
 
@@ -691,8 +705,13 @@ fn start_chiptune() -> Option<Audio> {
     let path = std::env::temp_dir().join(format!("copilot-hive-splash-{}.wav", std::process::id()));
     std::fs::write(&path, synth_keygen_wav()).ok()?;
     let child = spawn_player(&path, "0.20");
-    if child.is_some() {
-        Some(Audio { child, path })
+    if let Some(child) = child {
+        let period = Duration::from_secs_f64(LOOP_SAMPLES as f64 / SYNTH_SR as f64);
+        Some(Audio {
+            children: vec![child],
+            path,
+            next_at: Instant::now() + period,
+        })
     } else {
         let _ = std::fs::remove_file(&path);
         None
