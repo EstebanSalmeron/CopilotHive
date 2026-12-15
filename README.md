@@ -96,6 +96,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `g` | Multi-project session: `/` fuzzy search, `Space` pick (first = `cwd`), `a` all, `g` whole group, `c` clear, `Enter` start (always asks for an alias first; empty = none), `n` alias, `Tab` saved sessions (`Enter` open, `r` alias, `d` twice to delete) · `G` opens the saved list directly |
 | `Enter` / `i` | Compose prompt (`Alt+Enter` / `Ctrl+J` newline, `Ctrl+S` save prompt, `Ctrl+V` paste image on macOS) |
 | `f` | Open prompt prefilled with `/fleet ` |
+| `/agent <name> [task]` (in the prompt) | Run a subagent; ACP doesn't support Copilot's `/agent`, so Hive sends it as a plain request ("Use the subagent …") |
 | `p` | Local saved prompts |
 | `d` / `s` | Toggle sidebar dashboard / full subagents view |
 | `c` | Read-only code browser (click a symbol → definition, `Backspace` back, `w` wrap, `Esc` close file) |

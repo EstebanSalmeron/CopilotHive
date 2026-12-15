@@ -9,6 +9,7 @@
 | Global | `Ctrl+C` | cancelar el turno en curso (`session/cancel`) |
 | Normal | `Enter` / `i` | escribir un prompt |
 | Normal | `f` | `/fleet`: abre el prompt con `/fleet ` ya escrito; tras el objetivo, Copilot reparte el trabajo en subagentes paralelos (visibles en el dashboard `d`/`s`). `/fleet` es un comando que Copilot anuncia por ACP, así que se envía tal cual |
+| Prompt | `/agent <nombre> [tarea]` | ejecutar un subagente: `/agent` no es un comando en ACP (Copilot lo recibe como texto), así que Hive lo reescribe como «Usa el subagente <nombre> para: <tarea>» y lo envía como prompt normal |
 | Normal | `Esc` | cancelar el turno en curso (pide confirmación) |
 | Normal | `↑↓` / `j k`, `PgUp/PgDn`, `Home/End` | scroll del panel activo (`End` reanuda el autoscroll en la transcripción) |
 | Normal | `]` / `[` | cambiar el foco entre los paneles visibles (transcripción, dashboard, Subagentes, MCP) |
