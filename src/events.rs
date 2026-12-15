@@ -68,6 +68,8 @@ pub struct KindStats {
     pub time: Duration,
     pub last_model: Option<String>,
     pub last_status: Option<Status>,
+    /// Sequence number of the latest event seen for this type (higher = more recent).
+    pub last_seq: u64,
 }
 
 #[derive(Debug)]
@@ -88,6 +90,7 @@ pub struct Agent {
     /// When it started running in this process (events carry no live clock we rely on).
     pub started_at: Option<Instant>,
     tool_id: Option<String>,
+    last_seq: u64,
 }
 
 impl Agent {
@@ -104,6 +107,7 @@ impl Agent {
             current_tool: None,
             started_at: None,
             tool_id: None,
+            last_seq: 0,
         }
     }
 
@@ -125,6 +129,7 @@ pub struct Tree {
     pub reasoning_effort: Option<String>,
     month_prefix: String,
     pub month_nano_aiu: u64,
+    seq: u64,
 }
 
 impl Default for Tree {
@@ -134,6 +139,7 @@ impl Default for Tree {
             reasoning_effort: None,
             month_prefix: crate::history::current_month().prefix,
             month_nano_aiu: 0,
+            seq: 0,
         }
     }
 }
@@ -177,6 +183,7 @@ impl Tree {
             k.tokens.add(a.tokens);
             k.time += a.elapsed().unwrap_or_default();
             k.last_status = Some(a.status);
+            k.last_seq = k.last_seq.max(a.last_seq);
             if a.model.is_some() {
                 k.last_model.clone_from(&a.model);
             }
@@ -283,7 +290,12 @@ impl Tree {
                     }
                 }
             }
-            _ => {}
+            _ => return,
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        if let Some(a) = self.agent(agent_id) {
+            a.last_seq = seq;
         }
     }
 

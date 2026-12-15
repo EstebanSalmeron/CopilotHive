@@ -142,7 +142,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         let w = SIDEBAR_W as usize - 2;
         (
             sidebar_lines(app, w, tick),
-            subagent_lines(&app.tabs[app.current], w),
+            subagent_lines(&app.tabs[app.current], w, tick),
             mcp_lines(&app.tabs[app.current], w),
         )
     });
@@ -1424,19 +1424,23 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
     out
 }
 
-fn subagent_lines(t: &Tab, w: usize) -> Vec<Line<'static>> {
+fn subagent_lines(t: &Tab, w: usize, tick: u64) -> Vec<Line<'static>> {
+    let stats = t.tree.stats();
     t.defs
         .iter()
         .filter(|d| !d.builtin)
         .flat_map(|d| {
+            let running = stats.iter().any(|k| k.kind == d.name && k.running > 0);
+            let icon = if running { spinner(tick) } else { "◈" };
             let text = if let Some(m) = t.assigned.get(&d.name).filter(|m| !m.is_empty()) {
-                format!(" ◈ {} · 🔒 {m}", d.name)
+                format!(" {icon} {} · 🔒 {m}", d.name)
             } else if let Some(m) = d.model.as_deref().filter(|m| !m.is_empty()) {
-                format!(" ◈ {} · {m}", d.name)
+                format!(" {icon} {} · {m}", d.name)
             } else {
-                format!(" ◈ {}", d.name)
+                format!(" {icon} {}", d.name)
             };
-            wrap(&Line::styled(text, fg(c_fg())), w)
+            let c = if running { c_running() } else { c_fg() };
+            wrap(&Line::styled(text, fg(c)), w)
         })
         .collect()
 }
@@ -2165,7 +2169,7 @@ mod tests {
         assert!(dash_txt.contains("del-repositorio"));
         assert!(dash_txt.contains("del_proyecto"));
 
-        let subs = subagent_lines(&a.tabs[0], 24);
+        let subs = subagent_lines(&a.tabs[0], 24, 0);
         assert!(subs.len() > 1);
         let subs_txt = join(&subs);
         assert!(subs_txt.contains("distribuidos") && subs_txt.contains("claude-sonnet-4.5"));
