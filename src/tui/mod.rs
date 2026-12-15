@@ -567,6 +567,8 @@ pub struct App {
     dash_scroll: SideScroll,
     /// Tab id the sidebar was last scrolled to, so switching tabs keeps it in view.
     dash_seen: Option<usize>,
+    /// Tab id to leave once the past-session scan finishes, if still shown (setting `open_recent`).
+    pick_recent: Option<usize>,
     panes: Vec<(Pane, Rect)>,
     help: bool,
     tour: Option<tour::Tour>,
@@ -653,6 +655,16 @@ impl App {
                 {
                     t.last_session = Some(ts.clone());
                 }
+            }
+            if let Some(id) = self.pick_recent.take()
+                && self.tabs[self.current].id == id
+                && let Some(i) = widgets::sidebar_order(self)
+                    .into_iter()
+                    .find(|&i| self.tabs[i].last_session.is_some())
+            {
+                self.current = i;
+                self.empty_view = None;
+                self.track_current();
             }
             return;
         }
@@ -2341,7 +2353,13 @@ fn assign_model(t: &mut Tab, agent: &str, model: &str, path: Option<PathBuf>) {
     t.push(Item::Note(note));
 }
 
-pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: bool) -> Result<()> {
+/// `focus`: tab to open on (`--here`); `None` uses the first project, or the most recent one if enabled.
+pub async fn run(
+    projects: Vec<Project>,
+    focus: Option<usize>,
+    lazy: bool,
+    no_sound: bool,
+) -> Result<()> {
     if projects.is_empty() {
         bail!("no projects configured (add [[projects]] entries to the config file)");
     }
@@ -2350,6 +2368,8 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
         settings::disable_sound();
     }
     let lazy = settings::lazy();
+    let pick_recent = focus.is_none() && settings::open_recent();
+    let focus = focus.unwrap_or(0);
     let (tx, mut rx) = unbounded_channel();
     let mut tabs = vec![];
     for (i, p) in projects.iter().enumerate() {
@@ -2436,6 +2456,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
         focus: Pane::Transcript,
         dash_scroll: SideScroll::default(),
         dash_seen: None,
+        pick_recent: pick_recent.then_some(focus),
         panes: vec![],
         help: false,
         tour: None,
@@ -2604,6 +2625,7 @@ mod tests {
             focus: Pane::Transcript,
             dash_scroll: SideScroll::default(),
             dash_seen: None,
+            pick_recent: None,
             panes: vec![],
             help: false,
             tour: None,
@@ -2712,6 +2734,37 @@ mod tests {
         a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
         assert_eq!(a.current, 2); // wraps
         a.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(a.current, 0);
+    }
+
+    #[test]
+    fn open_recent_switches_once_scan_arrives_unless_user_moved() {
+        let scan = || {
+            Msg::LastPrompts(HashMap::from([
+                ("/b".to_string(), "2026-12-15T10:00:00Z".to_string()),
+                ("/c".to_string(), "2026-12-14T10:00:00Z".to_string()),
+            ]))
+        };
+        let mk = || {
+            let mut a = app(vec![tab("a"), tab("b"), tab("c")]);
+            a.tabs[1].cwd = "/b".into();
+            a.tabs[2].cwd = "/c".into();
+            a.pick_recent = Some(a.tabs[0].id);
+            a
+        };
+        let mut a = mk();
+        a.on_msg(0, scan());
+        assert_eq!(a.current, 1);
+        assert_eq!(a.recent[0], a.tabs[1].id);
+
+        let mut a = mk();
+        a.current = 2; // user already moved
+        a.on_msg(0, scan());
+        assert_eq!(a.current, 2);
+
+        let mut a = mk();
+        a.pick_recent = None; // setting off
+        a.on_msg(0, scan());
         assert_eq!(a.current, 0);
     }
 

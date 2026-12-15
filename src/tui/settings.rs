@@ -17,6 +17,7 @@ thread_local! {
     static CATPPUCCIN: Cell<bool> = const { Cell::new(false) };
     static EN: Cell<bool> = const { Cell::new(false) };
     static LAZY: Cell<bool> = const { Cell::new(false) };
+    static OPEN_RECENT: Cell<bool> = const { Cell::new(false) };
     static SOUND: Cell<bool> = const { Cell::new(true) };
     static TOOL_STYLE: Cell<ToolStyle> = const { Cell::new(ToolStyle::Dim) };
 }
@@ -106,6 +107,11 @@ pub fn lazy() -> bool {
     LAZY.get()
 }
 
+/// Open at launch the project with the most recent real session instead of the first one.
+pub fn open_recent() -> bool {
+    OPEN_RECENT.get()
+}
+
 pub fn light() -> bool {
     LIGHT.get()
 }
@@ -135,6 +141,7 @@ struct Saved {
     lang: Option<String>,
     lazy_start: Option<bool>,
     sound: Option<bool>,
+    open_recent: Option<bool>,
     tool_style: Option<String>,
 }
 
@@ -154,6 +161,7 @@ pub fn load(lazy_default: bool) {
     EN.set(saved.lang.as_deref() == Some("en"));
     LAZY.set(saved.lazy_start.unwrap_or(lazy_default));
     SOUND.set(saved.sound.unwrap_or(true));
+    OPEN_RECENT.set(saved.open_recent.unwrap_or(false));
     TOOL_STYLE.set(ToolStyle::from_key(
         saved.tool_style.as_deref().unwrap_or_default(),
     ));
@@ -172,15 +180,16 @@ fn save() -> std::io::Result<()> {
     std::fs::write(
         p,
         format!(
-            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\ntool_style = \"{}\"\n",
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ntool_style = \"{}\"\n",
             lazy(),
             sound(),
+            open_recent(),
             tool_style().key()
         ),
     )
 }
 
-const ROWS: usize = 6;
+const ROWS: usize = 7;
 
 pub(super) struct Menu {
     sel: usize,
@@ -206,6 +215,7 @@ impl Menu {
                 let delta = if code == KeyCode::Left { -1 } else { 1 };
                 match self.sel {
                     5 => TOOL_STYLE.set(tool_style().step(delta)),
+                    6 => OPEN_RECENT.set(!open_recent()),
                     0 => LIGHT.set(!light()),
                     1 => EN.set(!is_en()),
                     2 => CATPPUCCIN.set(!catppuccin()),
@@ -260,6 +270,14 @@ impl Menu {
                 }),
             ),
             (tr("Comandos", "Tools"), value(tool_style().label())),
+            (
+                tr("Abrir", "Open"),
+                value(if open_recent() {
+                    tr("Reciente", "Most recent")
+                } else {
+                    tr("Primero", "First")
+                }),
+            ),
         ];
         let mut lines: Vec<Line<'static>> = rows
             .iter()
@@ -318,6 +336,19 @@ mod tests {
         m.on_key(KeyCode::Left);
         assert_eq!(tool_style(), s);
         assert_eq!(ToolStyle::from_key("bogus"), ToolStyle::Dim);
+    }
+
+    #[test]
+    fn seventh_row_toggles_open_recent() {
+        let mut m = Menu::new();
+        let o = open_recent();
+        for _ in 0..6 {
+            m.on_key(KeyCode::Down);
+        }
+        m.on_key(KeyCode::Enter);
+        assert_eq!(open_recent(), !o);
+        m.on_key(KeyCode::Enter);
+        assert_eq!(open_recent(), o);
     }
 
     #[test]

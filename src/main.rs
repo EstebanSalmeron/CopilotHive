@@ -45,9 +45,9 @@ async fn main() -> Result<()> {
                 Err(e) => return Err(e),
             };
             let focus = if here {
-                config::add_cwd(&mut projects)?
+                Some(config::add_cwd(&mut projects)?)
             } else {
-                0
+                None
             };
             tui::run(projects, focus, lazy, no_sound).await
         }

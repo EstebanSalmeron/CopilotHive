@@ -108,7 +108,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `m` / `e` | Change model / reasoning effort |
 | `/` | Fuzzy-jump to an open project, or reopen a folder with past sessions (`↺`) and resume one |
 | `H` / `o` | Session history / open folder in new tab |
-| `M` / `S` / `A` | MCP servers / settings (theme & language) / allow all |
+| `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
 
 ### SQL console keys (`D` / `/db`)
