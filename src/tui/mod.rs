@@ -1563,23 +1563,6 @@ impl App {
                         t.typing = false;
                         self.open_db();
                     }
-                    q if agent_command(q).is_some() => {
-                        let prompt = agent_command(q).flatten();
-                        match prompt {
-                            Some(p) => {
-                                t.editor.take();
-                                t.editor.insert_str(&p);
-                                t.send_prompt();
-                            }
-                            None => t.push(Item::Note(
-                                settings::tr(
-                                    "uso: /agent <nombre> [tarea]",
-                                    "usage: /agent <name> [task]",
-                                )
-                                .into(),
-                            )),
-                        }
-                    }
                     "/clear" | "/restart" => {
                         let fresh = t.editor.text.trim() == "/clear";
                         t.editor.take();
@@ -2337,32 +2320,6 @@ fn subagent_prompt(name: &str) -> String {
     )
 }
 
-/// `/agent <name> [task]` is not a command in ACP mode (Copilot would receive it as plain text),
-/// so it is rewritten into a request to run that subagent.
-/// `None`: not an `/agent` command; `Some(None)`: missing name.
-fn agent_command(q: &str) -> Option<Option<String>> {
-    let rest = q.strip_prefix("/agent")?;
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let (name, task) = rest
-        .trim()
-        .split_once(char::is_whitespace)
-        .unwrap_or((rest.trim(), ""));
-    if name.is_empty() {
-        return Some(None);
-    }
-    let task = task.trim();
-    Some(Some(if task.is_empty() {
-        format!(
-            "{} {name}.",
-            settings::tr("Usa el subagente", "Use the subagent")
-        )
-    } else {
-        format!("{}{task}", subagent_prompt(name))
-    }))
-}
-
 /// Persists a mandatory subagent model in the Copilot user settings and records it.
 fn assign_model(t: &mut Tab, agent: &str, model: &str, path: Option<PathBuf>) {
     let r = path
@@ -2740,23 +2697,6 @@ mod tests {
         a.on_key(key(KeyCode::Char('{')));
         assert_eq!((a.custom_empty(), a.current), (false, 1)); // wraps around
         assert_eq!(a.groups()[0], Some(multi::GROUP));
-    }
-
-    #[test]
-    fn agent_command_is_rewritten_into_a_subagent_request() {
-        assert_eq!(agent_command("/agentx"), None);
-        assert_eq!(agent_command("hola"), None);
-        assert_eq!(agent_command("/agent"), Some(None));
-        let p = agent_command("/agent atlas lista las tablas")
-            .flatten()
-            .unwrap();
-        assert!(p.contains("atlas") && p.ends_with("lista las tablas"));
-        assert!(
-            agent_command("/agent atlas")
-                .flatten()
-                .unwrap()
-                .contains("atlas")
-        );
     }
 
     #[test]
