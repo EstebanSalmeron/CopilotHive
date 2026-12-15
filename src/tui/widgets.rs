@@ -1016,7 +1016,10 @@ pub(super) fn build_lines(items: &[Item], width: usize) -> Vec<Line<'static>> {
                     ToolState::Failed => ("✗", c_error()),
                 };
                 let line = Line::from(vec![
-                    Span::styled(format!("  {} {title} ", tool_icon(kind)), fg(c_attention())),
+                    Span::styled(
+                        format!("  {} {title} ", tool_icon(kind)),
+                        settings::tool_style().style(),
+                    ),
                     Span::styled(glyph, fg(c)),
                 ]);
                 out.extend(wrap(&line, width));
