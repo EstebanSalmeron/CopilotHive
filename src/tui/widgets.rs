@@ -1341,19 +1341,20 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             .iter()
             .filter(|a| a.status == Status::Running)
             .collect();
-        let mut by_kind: std::collections::BTreeMap<&str, (usize, u64, bool)> =
+        let mut by_kind: std::collections::BTreeMap<&str, (usize, u64, bool, u64)> =
             std::collections::BTreeMap::new();
         for a in t.tree.agents.iter().filter(|a| a.status != Status::Running) {
-            let e = by_kind.entry(a.kind.as_str()).or_insert((0, 0, true));
+            let e = by_kind.entry(a.kind.as_str()).or_insert((0, 0, true, 0));
             e.0 += 1;
+            e.3 = e.3.max(a.last_seq);
             e.1 = e.1.saturating_add(a.tokens.nano_aiu);
             e.2 &= a.status == Status::Cancelled;
         }
-        let mut groups: Vec<(&str, usize, u64, bool)> = by_kind
+        let mut groups: Vec<(&str, usize, u64, bool, u64)> = by_kind
             .into_iter()
-            .map(|(k, (n, nano, canc))| (k, n, nano, canc))
+            .map(|(k, (n, nano, canc, seq))| (k, n, nano, canc, seq))
             .collect();
-        groups.sort_by_key(|&(kind, _, nano, _)| (kind != "main", std::cmp::Reverse(nano), kind));
+        groups.sort_by_key(|&(kind, _, _, _, seq)| (kind != "main", std::cmp::Reverse(seq), kind));
 
         let total_rows = running.len() + groups.len();
         for (j, a) in running.iter().enumerate() {
@@ -1384,7 +1385,7 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             }
         }
 
-        for (k, (kind, count, group_nano, all_cancelled)) in groups.iter().enumerate() {
+        for (k, (kind, count, group_nano, all_cancelled, _)) in groups.iter().enumerate() {
             let last = k + 1 == groups.len();
             let (icon, ic) = if *all_cancelled {
                 ("✖", c_error())
@@ -1426,9 +1427,15 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
 
 fn subagent_lines(t: &Tab, w: usize, tick: u64) -> Vec<Line<'static>> {
     let stats = t.tree.stats();
-    t.defs
-        .iter()
-        .filter(|d| !d.builtin)
+    let seq = |name: &str| {
+        stats
+            .iter()
+            .find(|k| k.kind == name)
+            .map_or(0, |k| k.last_seq)
+    };
+    let mut defs: Vec<_> = t.defs.iter().filter(|d| !d.builtin).collect();
+    defs.sort_by_key(|d| std::cmp::Reverse(seq(&d.name)));
+    defs.into_iter()
         .flat_map(|d| {
             let running = stats.iter().any(|k| k.kind == d.name && k.running > 0);
             let icon = if running { spinner(tick) } else { "◈" };
@@ -2237,7 +2244,8 @@ mod tests {
         let test_idx = rows.iter().position(|r| r.contains("tester ×2")).unwrap();
         let rev_idx = rows.iter().position(|r| r.contains("✖ reviewer")).unwrap();
         assert!(run_idx < tool_idx && tool_idx < main_idx);
-        assert!(main_idx < dev_idx && dev_idx < test_idx && test_idx < rev_idx);
+        // Completed groups: main first, then most recently active.
+        assert!(main_idx < rev_idx && rev_idx < test_idx && test_idx < dev_idx);
         assert!(rows[run_idx].contains("1.0 cr"));
         assert!(rows[tool_idx].starts_with(" │ "));
         assert!(rows[dev_idx].contains('▰') && rows[dev_idx].ends_with("6.0 cr"));

@@ -90,7 +90,8 @@ pub struct Agent {
     /// When it started running in this process (events carry no live clock we rely on).
     pub started_at: Option<Instant>,
     tool_id: Option<String>,
-    last_seq: u64,
+    /// Sequence number of the latest event for this agent (higher = more recent).
+    pub last_seq: u64,
 }
 
 impl Agent {
