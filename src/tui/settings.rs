@@ -19,6 +19,7 @@ thread_local! {
     static LAZY: Cell<bool> = const { Cell::new(false) };
     static OPEN_RECENT: Cell<bool> = const { Cell::new(false) };
     static SOUND: Cell<bool> = const { Cell::new(true) };
+    static GROUP_NAV: Cell<bool> = const { Cell::new(true) };
     static TOOL_STYLE: Cell<ToolStyle> = const { Cell::new(ToolStyle::Dim) };
 }
 
@@ -89,6 +90,11 @@ impl ToolStyle {
     }
 }
 
+/// Tab/Shift+Tab and `{`/`}` switch projects and groups (on by default).
+pub fn group_nav() -> bool {
+    GROUP_NAV.get()
+}
+
 pub fn tool_style() -> ToolStyle {
     TOOL_STYLE.get()
 }
@@ -142,6 +148,7 @@ struct Saved {
     lazy_start: Option<bool>,
     sound: Option<bool>,
     open_recent: Option<bool>,
+    group_nav: Option<bool>,
     tool_style: Option<String>,
 }
 
@@ -162,6 +169,7 @@ pub fn load(lazy_default: bool) {
     LAZY.set(saved.lazy_start.unwrap_or(lazy_default));
     SOUND.set(saved.sound.unwrap_or(true));
     OPEN_RECENT.set(saved.open_recent.unwrap_or(false));
+    GROUP_NAV.set(saved.group_nav.unwrap_or(true));
     TOOL_STYLE.set(ToolStyle::from_key(
         saved.tool_style.as_deref().unwrap_or_default(),
     ));
@@ -180,16 +188,17 @@ fn save() -> std::io::Result<()> {
     std::fs::write(
         p,
         format!(
-            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ntool_style = \"{}\"\n",
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ngroup_nav = {}\ntool_style = \"{}\"\n",
             lazy(),
             sound(),
             open_recent(),
+            group_nav(),
             tool_style().key()
         ),
     )
 }
 
-const ROWS: usize = 7;
+const ROWS: usize = 8;
 
 pub(super) struct Menu {
     sel: usize,
@@ -215,6 +224,7 @@ impl Menu {
                 let delta = if code == KeyCode::Left { -1 } else { 1 };
                 match self.sel {
                     5 => TOOL_STYLE.set(tool_style().step(delta)),
+                    7 => GROUP_NAV.set(!group_nav()),
                     6 => OPEN_RECENT.set(!open_recent()),
                     0 => LIGHT.set(!light()),
                     1 => EN.set(!is_en()),
@@ -276,6 +286,14 @@ impl Menu {
                     tr("Reciente", "Most recent")
                 } else {
                     tr("Primero", "First")
+                }),
+            ),
+            (
+                tr("Grupos", "Groups"),
+                value(if group_nav() {
+                    tr("Tab y { }", "Tab and { }")
+                } else {
+                    tr("Sin atajos", "No keys")
                 }),
             ),
         ];
@@ -349,6 +367,19 @@ mod tests {
         assert_eq!(open_recent(), !o);
         m.on_key(KeyCode::Enter);
         assert_eq!(open_recent(), o);
+    }
+
+    #[test]
+    fn eighth_row_toggles_group_nav() {
+        let mut m = Menu::new();
+        assert!(group_nav());
+        for _ in 0..7 {
+            m.on_key(KeyCode::Down);
+        }
+        m.on_key(KeyCode::Enter);
+        assert!(!group_nav());
+        m.on_key(KeyCode::Enter);
+        assert!(group_nav());
     }
 
     #[test]

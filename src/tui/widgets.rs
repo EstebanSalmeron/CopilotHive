@@ -154,8 +154,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         .0
         .len()
         .clamp(1, 6) as u16;
+    let header_h = if settings::group_nav() { 7 } else { 5 };
     let [header, _, info, _, body, input, status] = Layout::vertical([
-        Constraint::Length(7),
+        Constraint::Length(header_h),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -464,6 +465,7 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
     } else {
         0
     };
+    let compact = !settings::group_nav();
     let logo_w = if area.width >= 13 + 50 + month_w + logo_box_w {
         logo_box_w
     } else {
@@ -497,16 +499,12 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
     let [left, right] =
         Layout::horizontal([Constraint::Length(11), Constraint::Min(10)]).areas(cmd_inner);
     f.render_widget(Paragraph::new(robot(tick, working > 0)), left);
-    f.render_widget(
-        Paragraph::new(vec![
-            quip_line,
-            Line::default(),
-            summary,
-            windowed(group_items, group_active, right.width as usize),
-            windowed(tab_items, tab_active, right.width as usize),
-        ]),
-        right,
-    );
+    let mut lines = vec![quip_line, Line::default(), summary];
+    if settings::group_nav() {
+        lines.push(windowed(group_items, group_active, right.width as usize));
+        lines.push(windowed(tab_items, tab_active, right.width as usize));
+    }
+    f.render_widget(Paragraph::new(lines), right);
 
     if patrol_box_w > 0 {
         let pending_perm = app.tabs.iter().any(Tab::needs_attention);
@@ -533,22 +531,23 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
         };
         let p_blk = block(title, border);
         let p_inner = p_blk.inner(patrol_box_a);
-        f.render_widget(
-            Paragraph::new(patrol(
-                tick,
-                working > 0,
-                subs,
-                pending_perm,
-                p_inner.width as usize,
-            ))
-            .block(p_blk),
-            patrol_box_a,
+        let mut scene = patrol(
+            tick,
+            working > 0,
+            subs,
+            pending_perm,
+            p_inner.width as usize,
         );
+        if compact {
+            // The bot sits in rows 1..=3; drop the sky and the floor.
+            scene = scene.into_iter().skip(1).take(3).collect();
+        }
+        f.render_widget(Paragraph::new(scene).block(p_blk), patrol_box_a);
     }
 
     if month_w > 0 {
         let sub = Line::styled(tr("todos los proyectos", "all projects"), fg(c_dim()));
-        let rows = if !app.month_loaded && app.month_sessions.is_empty() {
+        let mut rows = if !app.month_loaded && app.month_sessions.is_empty() {
             vec![
                 Line::default(),
                 Line::styled(tr("calculando…", "calculating…"), fg(c_dim())),
@@ -566,6 +565,9 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
                 sub,
             ]
         };
+        if compact {
+            rows.retain(|l| l.width() > 0);
+        }
         let month_blk = block(
             Line::styled(
                 tr_fmt!(" mes {} ", " month {} ", app.month_label),
@@ -638,6 +640,9 @@ pub(super) fn quip(tick: u64) -> Option<&'static str> {
 
 /// Right-aligned header badge: big "HIVE" with the product name between honeycomb strips.
 fn logo() -> Vec<Line<'static>> {
+    if !settings::group_nav() {
+        return logo_compact();
+    }
     const HIVE: [&str; 5] = [
         "█ █  ███  █ █  ███",
         "█ █   █   █ █  █  ",
@@ -661,6 +666,24 @@ fn logo() -> Vec<Line<'static>> {
                 Span::styled(HIVE[i], bold(c_accent())),
                 Span::styled(format!("   {:<13}", tag[i]), fg(c_orange())),
                 Span::styled(format!(" {}", SIDE[4 - i].trim_end()), fg(c_orange())),
+            ])
+        })
+        .collect()
+}
+
+/// 3-row variant for the compact header.
+fn logo_compact() -> Vec<Line<'static>> {
+    const HIVE: [&str; 3] = ["█ █ ▀█▀ █ █ ██▀", "█▀█  █  █ █ █▀ ", "█ █ ▄█▄  ▀  ██▄"];
+    const SIDE: [&str; 3] = ["⬢⬡⬢⬡ ", "⬡⬢⬡⬢ ", "⬢⬡⬢⬡ "];
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let tag = ["C O P I L O T", "─────────────", version.as_str()];
+    (0..3)
+        .map(|i| {
+            Line::from(vec![
+                Span::styled(SIDE[i], fg(c_orange())),
+                Span::styled(HIVE[i], bold(c_accent())),
+                Span::styled(format!("   {:<13}", tag[i]), fg(c_orange())),
+                Span::styled(format!(" {}", SIDE[2 - i].trim_end()), fg(c_orange())),
             ])
         })
         .collect()
@@ -894,6 +917,21 @@ fn robot(tick: u64, working: bool) -> Vec<Line<'static>> {
         "⌁"
     };
     let c = if working { c_running() } else { c_ok() };
+    if !settings::group_nav() {
+        return vec![
+            Line::from(vec![
+                Span::styled("  ▄█", fg(c)),
+                Span::styled(ant, fg(c_attention())),
+                Span::styled("█▄", fg(c)),
+            ]),
+            Line::from(vec![
+                Span::styled("  █", fg(c)),
+                Span::styled(eyes, bold(c_attention())),
+                Span::styled("█", fg(c)),
+            ]),
+            Line::styled("  ▀█▄█▀", fg(c)),
+        ];
+    }
     vec![
         Line::from(vec![
             Span::raw("     "),

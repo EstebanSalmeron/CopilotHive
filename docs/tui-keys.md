@@ -4,7 +4,7 @@
 
 | Modo | Tecla | Acción |
 |------|-------|--------|
-| Global | `Tab` / `Shift+Tab`, `Alt+1..9` | cambiar de proyecto dentro del grupo actual (el borrador se conserva por pestaña) |
+| Global | `Tab` / `Shift+Tab`, `Alt+1..9` | cambiar de proyecto dentro del grupo actual (el borrador se conserva por pestaña); se pueden desactivar, junto con `{`/`}`, en Ajustes (`Grupos`) |
 | Global | `Alt+↑` / `Alt+↓` | proyecto anterior / siguiente en el orden del sidebar (último prompt real primero; abrir una pestaña no cuenta) |
 | Normal | `}` / `{` | grupo siguiente / anterior (salta a su primera pestaña); sin efecto si no hay grupos. La barra muestra una fila con todos los grupos (nº de proyectos, `●` si trabajan, `!` rojo si hay un permiso pendiente; `!` salta a él) y, debajo, las pestañas del grupo actual (la barra se desplaza para mantener visible la activa) |
 | Global | `Ctrl+C` | cancelar el turno en curso (`session/cancel`) |
