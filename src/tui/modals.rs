@@ -395,8 +395,8 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "S",
             tr(
-                "ajustes: tema (oscuro/claro) e idioma",
-                "settings: theme (dark/light) and language",
+                "ajustes: tema, idioma, proyecto inicial y más",
+                "settings: theme, language, startup project and more",
             ),
         ),
         (
