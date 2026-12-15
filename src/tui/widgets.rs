@@ -138,14 +138,24 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             || app.tabs[app.current].db.is_some()
             || app.tabs[app.current].k8s.is_some());
     let wide = area.width >= SIDEBAR_MIN_TOTAL;
+    let mut dash_block = None;
     let side_lines = (dash == Dash::Side && wide && !code_open).then(|| {
         let w = SIDEBAR_W as usize - 2;
+        let (dash_lines, block) = sidebar_build(app, w, tick);
+        dash_block = Some(block);
         (
-            sidebar_lines(app, w, tick),
+            dash_lines,
             subagent_lines(&app.tabs[app.current], w, tick),
             mcp_lines(&app.tabs[app.current], w),
         )
     });
+    let cur_id = app.tabs[app.current].id;
+    if let Some(block) = dash_block
+        && app.dash_seen != Some(cur_id)
+    {
+        app.dash_scroll.want = Some(block);
+        app.dash_seen = Some(cur_id);
+    }
     let in_w = area.width.saturating_sub(2) as usize;
     let in_rows = app.tabs[app.current]
         .editor
@@ -1295,8 +1305,15 @@ pub(super) fn sidebar_order(app: &App) -> Vec<usize> {
     order
 }
 
+#[cfg(test)]
 fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
+    sidebar_build(app, w, tick).0
+}
+
+/// Sidebar lines plus the `(start, len)` line range of the current tab's block.
+fn sidebar_build(app: &App, w: usize, tick: u64) -> (Vec<Line<'static>>, (usize, usize)) {
     let mut out = vec![];
+    let mut cur_range = (0, 0);
     // Projects with the most recent real session (a prompt) first; never-used keep configured order.
     let order = sidebar_order(app);
     for (n, &i) in order.iter().enumerate() {
@@ -1308,6 +1325,7 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             ));
         }
         let cur = i == app.current;
+        let block_start = out.len();
         let total_tk = t.tree.total_tokens();
         let total_nano = total_tk.nano_aiu;
         let total = total_tk.credits();
@@ -1434,8 +1452,11 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
             };
             out.extend(align_row(left, right, w, None));
         }
+        if cur {
+            cur_range = (block_start, out.len() - block_start);
+        }
     }
-    out
+    (out, cur_range)
 }
 
 fn subagent_lines(t: &Tab, w: usize, tick: u64) -> Vec<Line<'static>> {
@@ -1523,6 +1544,9 @@ fn draw_side_box(
     let inner_h = blk.inner(area).height as usize;
     let total = lines.len();
     scroll.sync(total, inner_h);
+    if let Some((s, l)) = scroll.want.take() {
+        scroll.reveal(s, l);
+    }
     let start = scroll.off;
     let end = (start + inner_h).min(total);
     if total > inner_h && inner_h > 0 {
@@ -2200,6 +2224,22 @@ mod tests {
         let mcps_txt = join(&mcps);
         assert!(mcps_txt.contains("larguisimo") && mcps_txt.contains("local"));
         assert!(!mcps_txt.contains('…'));
+    }
+
+    #[test]
+    fn sidebar_scroll_follows_current_tab() {
+        let tabs: Vec<Tab> = (0..30).map(|i| tab(&format!("p{i:02}"))).collect();
+        let mut a = app(tabs);
+        let (_, (start, len)) = sidebar_build(&a, 30, 0);
+        let mut s = SideScroll::default();
+        s.sync(100, 10);
+        a.current = 25;
+        let (_, (start2, len2)) = sidebar_build(&a, 30, 0);
+        assert!(start2 > start && len == len2);
+        s.reveal(start2, len2);
+        assert!(s.off <= start2 && start2 + len2 <= s.off + s.height);
+        s.reveal(start, len);
+        assert_eq!(s.off, start);
     }
 
     #[test]

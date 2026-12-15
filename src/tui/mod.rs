@@ -497,12 +497,23 @@ struct SideScroll {
     off: usize,
     max: usize,
     height: usize,
+    /// `(start, len)` of a line range to bring into view on the next draw.
+    want: Option<(usize, usize)>,
 }
 
 impl SideScroll {
     fn sync(&mut self, total: usize, height: usize) {
         self.height = height;
         self.max = total.saturating_sub(height);
+        self.off = self.off.min(self.max);
+    }
+
+    fn reveal(&mut self, start: usize, len: usize) {
+        if start < self.off {
+            self.off = start;
+        } else if start + len > self.off + self.height {
+            self.off = (start + len).saturating_sub(self.height).min(start);
+        }
         self.off = self.off.min(self.max);
     }
 
@@ -554,6 +565,8 @@ pub struct App {
     dash: Dash,
     focus: Pane,
     dash_scroll: SideScroll,
+    /// Tab id the sidebar was last scrolled to, so switching tabs keeps it in view.
+    dash_seen: Option<usize>,
     panes: Vec<(Pane, Rect)>,
     help: bool,
     tour: Option<tour::Tour>,
@@ -2422,6 +2435,7 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
         dash: Dash::Side,
         focus: Pane::Transcript,
         dash_scroll: SideScroll::default(),
+        dash_seen: None,
         panes: vec![],
         help: false,
         tour: None,
@@ -2589,6 +2603,7 @@ mod tests {
             dash: Dash::Side,
             focus: Pane::Transcript,
             dash_scroll: SideScroll::default(),
+            dash_seen: None,
             panes: vec![],
             help: false,
             tour: None,
