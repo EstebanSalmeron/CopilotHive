@@ -131,6 +131,8 @@ pub struct Tree {
     month_prefix: String,
     pub month_nano_aiu: u64,
     seq: u64,
+    /// Timestamp of the latest user prompt to the root agent.
+    pub last_prompt: Option<String>,
 }
 
 impl Default for Tree {
@@ -141,6 +143,7 @@ impl Default for Tree {
             month_prefix: crate::history::current_month().prefix,
             month_nano_aiu: 0,
             seq: 0,
+            last_prompt: None,
         }
     }
 }
@@ -256,6 +259,11 @@ impl Tree {
                     if let Some(m) = model {
                         a.model = Some(m.to_string());
                     }
+                }
+            }
+            Some("user.message") if agent_id.is_none() => {
+                if let Some(ts) = ev["timestamp"].as_str() {
+                    self.last_prompt = Some(ts.to_string());
                 }
             }
             Some("subagent.started") => {

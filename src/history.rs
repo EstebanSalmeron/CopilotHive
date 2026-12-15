@@ -109,6 +109,75 @@ pub fn month_usage(
     out
 }
 
+/// UTC `YYYY-MM-DDTHH:MM:SS...` to unix seconds.
+fn iso_to_unix(ts: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| ts.get(r)?.parse::<u32>().ok();
+    let y = i64::from(ts.get(0..4)?.parse::<u32>().ok()?);
+    let days = days_from_civil(y, n(5..7)?, n(8..10)?);
+    let secs = u64::from(n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?);
+    u64::try_from(days).ok().map(|d| d * 86_400 + secs)
+}
+
+/// Compact age of an ISO timestamp (`5m`, `3h`, `2d`), `None` if unparsable.
+pub fn ago(ts: &str) -> Option<String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let s = now.saturating_sub(iso_to_unix(ts)?);
+    Some(match s {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", s / 60),
+        3600..86_400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
+    })
+}
+
+/// Timestamp of the last user prompt per recorded `cwd`. Sessions that were only opened
+/// (no prompt) do not count.
+pub fn last_prompts(root: &Path) -> HashMap<String, String> {
+    let mut sessions: Vec<(String, String, PathBuf)> = vec![];
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = d.path();
+        let events = dir.join("events.jsonl");
+        let Ok(yaml) = std::fs::read_to_string(dir.join("workspace.yaml")) else {
+            continue;
+        };
+        let field = |k: &str| {
+            yaml.lines()
+                .find_map(|l| l.strip_prefix(k)?.strip_prefix(':'))
+                .map(|v| v.trim().trim_matches(['"', '\'']).to_string())
+        };
+        if let Some(cwd) = field("cwd").filter(|_| events.is_file()) {
+            sessions.push((field("updated_at").unwrap_or_default(), cwd, events));
+        }
+    }
+    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: HashMap<String, String> = HashMap::new();
+    for (updated, cwd, events) in sessions {
+        // A prompt can't be newer than the session's last update.
+        if out.get(&cwd).is_some_and(|best| updated <= *best) {
+            continue;
+        }
+        let Ok(f) = std::fs::File::open(&events) else {
+            continue;
+        };
+        let last = BufReader::new(f)
+            .lines()
+            .map_while(Result::ok)
+            .filter(|l| {
+                l.contains("\"type\":\"user.message\"") || l.contains("\"type\": \"user.message\"")
+            })
+            .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+            .filter(|v| v.get("agentId").is_none())
+            .filter_map(|v| v["timestamp"].as_str().map(str::to_string))
+            .max();
+        if let Some(ts) = last
+            && out.get(&cwd).is_none_or(|best| ts > *best)
+        {
+            out.insert(cwd, ts);
+        }
+    }
+    out
+}
+
 pub struct SessionInfo {
     pub id: String,
     pub name: String,
@@ -260,6 +329,38 @@ pub fn load(events: &Path) -> Result<Vec<Entry>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn last_prompts_ignore_sessions_without_prompts() {
+        let root = std::env::temp_dir().join(format!("hive-lastp-{}", std::process::id()));
+        let mk = |id: &str, upd: &str, events: &str| {
+            let d = root.join(id);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(
+                d.join("workspace.yaml"),
+                format!("id: {id}\ncwd: /p\nupdated_at: {upd}\n"),
+            )
+            .unwrap();
+            fs::write(d.join("events.jsonl"), events).unwrap();
+        };
+        mk(
+            "old",
+            "2026-12-10T09:00:00Z",
+            "{\"type\":\"user.message\",\"timestamp\":\"2026-12-10T08:00:00Z\",\"data\":{}}\n",
+        );
+        mk(
+            "opened",
+            "2026-12-15T09:00:00Z",
+            "{\"type\":\"session.start\",\"timestamp\":\"2026-12-15T09:00:00Z\",\"data\":{}}\n",
+        );
+        let m = last_prompts(&root);
+        assert_eq!(
+            m.get("/p").map(String::as_str),
+            Some("2026-12-10T08:00:00Z")
+        );
+        assert_eq!(iso_to_unix("1970-01-02T00:00:01Z"), Some(86_401));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn folders_are_distinct_existing_and_newest_first() {

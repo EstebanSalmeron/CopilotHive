@@ -72,6 +72,7 @@ enum Msg {
     Open(open::Loaded),
     Git(git::Loaded),
     MonthUsage(HashMap<String, u64>),
+    LastPrompts(HashMap<String, String>),
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -156,6 +157,8 @@ struct Tab {
     /// `(folder, branch)` for `cwd` and each extra dir inside a git repo, refreshed about once a second.
     branches: Vec<(String, String)>,
     sid: Option<String>,
+    /// ISO timestamp of the last user prompt in this project (opened-only sessions don't count).
+    last_session: Option<String>,
     items: Vec<Item>,
     rev: u64,
     cache: Option<Cache>,
@@ -255,6 +258,7 @@ impl Tab {
             cwd: String::new(),
             branches: vec![],
             sid: None,
+            last_session: None,
             items: vec![],
             rev: 0,
             cache: None,
@@ -628,6 +632,17 @@ impl App {
             self.month_loaded = true;
             return;
         }
+        if let Msg::LastPrompts(map) = m {
+            for t in &mut self.tabs {
+                if let Some(ts) = map
+                    .get(&t.cwd)
+                    .filter(|ts| Some(*ts) > t.last_session.as_ref())
+                {
+                    t.last_session = Some(ts.clone());
+                }
+            }
+            return;
+        }
         if let Msg::History(ev) = m {
             if let Some(h) = &mut self.history {
                 h.on_loaded(ev);
@@ -675,6 +690,9 @@ impl App {
             }
             Msg::Lines(ls) => {
                 ls.iter().for_each(|l| t.tree.apply(l));
+                if t.tree.last_prompt > t.last_session {
+                    t.last_session.clone_from(&t.tree.last_prompt);
+                }
                 if let Some(sid) = t.sid.clone() {
                     let n = t.tree.month_nano_aiu;
                     self.record_month(sid, n);
@@ -720,6 +738,7 @@ impl App {
             | Msg::Open(_)
             | Msg::Git(_)
             | Msg::MonthUsage(_)
+            | Msg::LastPrompts(_)
             | Msg::NewVersion(_)
             | Msg::Updated(_) => {}
         }
@@ -2350,6 +2369,23 @@ pub async fn run(projects: Vec<Project>, focus: usize, lazy: bool, no_sound: boo
                 .map(|r| crate::history::month_usage(&r, &prefix, min_mtime))
                 .unwrap_or_default();
             let _ = tx.send((0, Msg::MonthUsage(map)));
+        });
+    }
+    {
+        let tx = tx.clone();
+        let cwds: Vec<String> = tabs.iter().map(|t| t.cwd.clone()).collect();
+        tokio::task::spawn_blocking(move || {
+            let mut map = crate::history::root()
+                .map(|r| crate::history::last_prompts(&r))
+                .unwrap_or_default();
+            // Copilot records the folder as given; tabs hold it canonicalized.
+            for (cwd, ts) in map.clone() {
+                if let Ok(c) = std::fs::canonicalize(&cwd) {
+                    map.entry(c.to_string_lossy().into_owned()).or_insert(ts);
+                }
+            }
+            map.retain(|k, _| cwds.contains(k));
+            let _ = tx.send((0, Msg::LastPrompts(map)));
         });
     }
     let (splash_tx, splash_rx) = std::sync::mpsc::channel();

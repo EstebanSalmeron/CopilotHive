@@ -1290,14 +1290,9 @@ fn align_row(
 /// Tree of every project: active agents first, then completed grouped by kind with spend share.
 fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
     let mut out = vec![];
-    // Most recently shown project first; tabs never shown keep their configured order.
+    // Projects with the most recent real session (a prompt) first; never-used keep configured order.
     let mut order: Vec<usize> = (0..app.tabs.len()).collect();
-    order.sort_by_key(|&i| {
-        app.recent
-            .iter()
-            .position(|&id| id == app.tabs[i].id)
-            .unwrap_or(usize::MAX)
-    });
+    order.sort_by_key(|&i| std::cmp::Reverse(app.tabs[i].last_session.clone()));
     for (n, &i) in order.iter().enumerate() {
         let t = &app.tabs[i];
         if n > 0 {
@@ -1317,7 +1312,7 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
                 if cur { bold(c_accent()) } else { bold(c_fg()) },
             ),
         ];
-        let head_right = if total_nano > 0 {
+        let mut head_right = if total_nano > 0 {
             vec![Span::styled(
                 format!("{total:.1} cr · ${:.2}", total * 0.01),
                 fg(c_orange()),
@@ -1325,6 +1320,9 @@ fn sidebar_lines(app: &App, w: usize, tick: u64) -> Vec<Line<'static>> {
         } else {
             vec![Span::styled(tr("sin uso", "idle"), fg(c_dim()))]
         };
+        if let Some(ago) = t.last_session.as_deref().and_then(crate::history::ago) {
+            head_right.push(Span::styled(format!(" · {ago}"), fg(c_dim())));
+        }
         out.extend(align_row(head_left, head_right, w, cur.then(c_surface)));
         if t.perm.is_some() {
             out.extend(wrap(
@@ -2199,19 +2197,26 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_projects_ordered_by_last_shown() {
-        let mut a = app(vec![tab("aaa"), tab("bbb"), tab("ccc")]);
-        a.current = 2;
-        a.track_current();
-        a.current = 1;
+    fn sidebar_projects_ordered_by_last_session_not_by_opening() {
+        let mut a = app(vec![tab("aaa"), tab("bbb"), tab("ccc"), tab("ddd")]);
+        a.tabs[2].last_session = Some("2026-12-14T10:00:00Z".into());
+        a.tabs[1].last_session = Some("2026-12-15T10:00:00Z".into());
+        a.current = 3;
         a.track_current();
         let text = |l: &Line| -> String { l.spans.iter().map(|s| s.content.as_ref()).collect() };
-        let heads: Vec<String> = sidebar_lines(&a, 30, 0)
+        let heads: Vec<String> = sidebar_lines(&a, 40, 0)
             .iter()
             .map(text)
-            .filter(|r| r.contains("aaa") || r.contains("bbb") || r.contains("ccc"))
+            .filter(|r| ["aaa", "bbb", "ccc", "ddd"].iter().any(|n| r.contains(n)))
             .collect();
-        assert!(heads[0].contains("bbb") && heads[1].contains("ccc") && heads[2].contains("aaa"));
+        let names: Vec<&str> = ["aaa", "bbb", "ccc", "ddd"]
+            .into_iter()
+            .map(|n| (heads.iter().position(|h| h.contains(n)).unwrap(), n))
+            .fold(vec![""; 4], |mut v, (i, n)| {
+                v[i] = n;
+                v
+            });
+        assert_eq!(names, ["bbb", "ccc", "aaa", "ddd"]);
     }
 
     #[test]
