@@ -466,15 +466,14 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
         0
     };
     let compact = !settings::group_nav();
-    let logo_w = if !compact && area.width >= 13 + 50 + month_w + logo_box_w {
+    let logo_w = if area.width >= 13 + 50 + month_w + logo_box_w {
         logo_box_w
     } else {
         0
     };
     let cmd_min = 13 + content_w.max(36);
-    let patrol_box_w = if !compact
-        && (area.width as usize)
-            >= cmd_min + month_w as usize + logo_w as usize + PATROL_BOX_W as usize
+    let patrol_box_w = if (area.width as usize)
+        >= cmd_min + month_w as usize + logo_w as usize + PATROL_BOX_W as usize
     {
         PATROL_BOX_W
     } else {
@@ -532,17 +531,18 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
         };
         let p_blk = block(title, border);
         let p_inner = p_blk.inner(patrol_box_a);
-        f.render_widget(
-            Paragraph::new(patrol(
-                tick,
-                working > 0,
-                subs,
-                pending_perm,
-                p_inner.width as usize,
-            ))
-            .block(p_blk),
-            patrol_box_a,
+        let mut scene = patrol(
+            tick,
+            working > 0,
+            subs,
+            pending_perm,
+            p_inner.width as usize,
         );
+        if compact {
+            // The bot sits in rows 1..=3; drop the sky and the floor.
+            scene = scene.into_iter().skip(1).take(3).collect();
+        }
+        f.render_widget(Paragraph::new(scene).block(p_blk), patrol_box_a);
     }
 
     if month_w > 0 {
@@ -640,6 +640,9 @@ pub(super) fn quip(tick: u64) -> Option<&'static str> {
 
 /// Right-aligned header badge: big "HIVE" with the product name between honeycomb strips.
 fn logo() -> Vec<Line<'static>> {
+    if !settings::group_nav() {
+        return logo_compact();
+    }
     const HIVE: [&str; 5] = [
         "█ █  ███  █ █  ███",
         "█ █   █   █ █  █  ",
@@ -663,6 +666,24 @@ fn logo() -> Vec<Line<'static>> {
                 Span::styled(HIVE[i], bold(c_accent())),
                 Span::styled(format!("   {:<13}", tag[i]), fg(c_orange())),
                 Span::styled(format!(" {}", SIDE[4 - i].trim_end()), fg(c_orange())),
+            ])
+        })
+        .collect()
+}
+
+/// 3-row variant for the compact header.
+fn logo_compact() -> Vec<Line<'static>> {
+    const HIVE: [&str; 3] = ["█ █ ▀█▀ █ █ ██▀", "█▀█  █  █ █ █▀ ", "█ █ ▄█▄  ▀  ██▄"];
+    const SIDE: [&str; 3] = ["⬢⬡⬢⬡ ", "⬡⬢⬡⬢ ", "⬢⬡⬢⬡ "];
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let tag = ["C O P I L O T", "─────────────", version.as_str()];
+    (0..3)
+        .map(|i| {
+            Line::from(vec![
+                Span::styled(SIDE[i], fg(c_orange())),
+                Span::styled(HIVE[i], bold(c_accent())),
+                Span::styled(format!("   {:<13}", tag[i]), fg(c_orange())),
+                Span::styled(format!(" {}", SIDE[2 - i].trim_end()), fg(c_orange())),
             ])
         })
         .collect()
