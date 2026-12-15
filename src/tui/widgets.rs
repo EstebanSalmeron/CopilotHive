@@ -465,14 +465,16 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
     } else {
         0
     };
-    let logo_w = if area.width >= 13 + 50 + month_w + logo_box_w {
+    let compact = !settings::group_nav();
+    let logo_w = if !compact && area.width >= 13 + 50 + month_w + logo_box_w {
         logo_box_w
     } else {
         0
     };
     let cmd_min = 13 + content_w.max(36);
-    let patrol_box_w = if (area.width as usize)
-        >= cmd_min + month_w as usize + logo_w as usize + PATROL_BOX_W as usize
+    let patrol_box_w = if !compact
+        && (area.width as usize)
+            >= cmd_min + month_w as usize + logo_w as usize + PATROL_BOX_W as usize
     {
         PATROL_BOX_W
     } else {
@@ -545,7 +547,7 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
 
     if month_w > 0 {
         let sub = Line::styled(tr("todos los proyectos", "all projects"), fg(c_dim()));
-        let rows = if !app.month_loaded && app.month_sessions.is_empty() {
+        let mut rows = if !app.month_loaded && app.month_sessions.is_empty() {
             vec![
                 Line::default(),
                 Line::styled(tr("calculando…", "calculating…"), fg(c_dim())),
@@ -563,6 +565,9 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
                 sub,
             ]
         };
+        if compact {
+            rows.retain(|l| l.width() > 0);
+        }
         let month_blk = block(
             Line::styled(
                 tr_fmt!(" mes {} ", " month {} ", app.month_label),
