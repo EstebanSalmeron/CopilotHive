@@ -276,6 +276,15 @@ impl Panel {
 
     /// Finds a connection by `name`, `name:env` or `name/env`; without an env prefers dev.
     fn resolve(&self, spec: &str) -> Result<usize, String> {
+        // A bare environment (`@test`) picks that env's connection unless a connection has that name.
+        if let Some(e) = Env::ALL
+            .iter()
+            .find(|x| x.label().eq_ignore_ascii_case(spec))
+            && !self.conns.iter().any(|c| c.name.eq_ignore_ascii_case(spec))
+            && let Some(i) = self.conns.iter().position(|c| c.env == *e)
+        {
+            return Ok(i);
+        }
         let (name, env) = match spec.rsplit_once([':', '/']) {
             Some((n, e)) => match Env::ALL.iter().find(|x| x.label().eq_ignore_ascii_case(e)) {
                 Some(x) => (n, Some(*x)),

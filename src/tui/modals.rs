@@ -318,8 +318,8 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
         (
             "/db [@c] <pregunta>",
             tr(
-                "el agente escribe el SQL (@c o @c:prod; @ = lista)",
-                "agent writes the SQL (@c or @c:prod; @ = picker)",
+                "el agente escribe el SQL (@c, @c:prod o @prod; @ = lista)",
+                "agent writes the SQL (@c, @c:prod or @prod; @ = picker)",
             ),
         ),
         (
