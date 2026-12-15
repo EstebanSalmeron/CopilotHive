@@ -244,6 +244,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
                 "/fleet: parallel subagents",
             ),
         ),
+        (
+            "/agent <n> [tarea]",
+            tr(
+                "ejecutar el subagente n (se envía como petición normal)",
+                "run subagent n (sent as a plain request)",
+            ),
+        ),
         ("Enter", tr("enviar (en el prompt)", "send (in the prompt)")),
         ("Alt+Enter / Ctrl+J", tr("nueva línea", "newline")),
         (
