@@ -4,6 +4,7 @@ use super::widgets::{block, centered};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Clear, Padding, Paragraph};
 use serde::Deserialize;
@@ -17,6 +18,78 @@ thread_local! {
     static EN: Cell<bool> = const { Cell::new(false) };
     static LAZY: Cell<bool> = const { Cell::new(false) };
     static SOUND: Cell<bool> = const { Cell::new(true) };
+    static TOOL_STYLE: Cell<ToolStyle> = const { Cell::new(ToolStyle::Dim) };
+}
+
+/// Look of tool call lines (bash, reads, edits...) in the transcript.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolStyle {
+    Dim,
+    DimItalic,
+    Amber,
+    Cyan,
+    Purple,
+    Orange,
+}
+
+impl ToolStyle {
+    const ALL: [ToolStyle; 6] = [
+        ToolStyle::Dim,
+        ToolStyle::DimItalic,
+        ToolStyle::Amber,
+        ToolStyle::Cyan,
+        ToolStyle::Purple,
+        ToolStyle::Orange,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            ToolStyle::Dim => "dim",
+            ToolStyle::DimItalic => "dim-italic",
+            ToolStyle::Amber => "amber",
+            ToolStyle::Cyan => "cyan",
+            ToolStyle::Purple => "purple",
+            ToolStyle::Orange => "orange",
+        }
+    }
+
+    fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.key() == s)
+            .unwrap_or(ToolStyle::Dim)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ToolStyle::Dim => tr("Gris", "Dim gray"),
+            ToolStyle::DimItalic => tr("Gris cursiva", "Dim italic"),
+            ToolStyle::Amber => tr("Ámbar", "Amber"),
+            ToolStyle::Cyan => tr("Cian", "Cyan"),
+            ToolStyle::Purple => tr("Púrpura", "Purple"),
+            ToolStyle::Orange => tr("Naranja", "Orange"),
+        }
+    }
+
+    fn step(self, delta: isize) -> Self {
+        let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as isize;
+        Self::ALL[(i + delta).rem_euclid(Self::ALL.len() as isize) as usize]
+    }
+
+    pub fn style(self) -> Style {
+        match self {
+            ToolStyle::Dim => fg(c_dim()),
+            ToolStyle::DimItalic => fg(c_dim()).add_modifier(Modifier::ITALIC),
+            ToolStyle::Amber => fg(c_attention()),
+            ToolStyle::Cyan => fg(c_running()),
+            ToolStyle::Purple => fg(c_purple()),
+            ToolStyle::Orange => fg(c_orange()),
+        }
+    }
+}
+
+pub fn tool_style() -> ToolStyle {
+    TOOL_STYLE.get()
 }
 
 pub fn sound() -> bool {
@@ -43,7 +116,7 @@ pub fn catppuccin() -> bool {
 
 /// Identifies the active palette so render caches can invalidate on change.
 pub fn theme_key() -> u8 {
-    u8::from(light()) | (u8::from(catppuccin()) << 1)
+    u8::from(light()) | (u8::from(catppuccin()) << 1) | ((tool_style() as u8) << 2)
 }
 
 pub fn is_en() -> bool {
@@ -62,6 +135,7 @@ struct Saved {
     lang: Option<String>,
     lazy_start: Option<bool>,
     sound: Option<bool>,
+    tool_style: Option<String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -80,6 +154,9 @@ pub fn load(lazy_default: bool) {
     EN.set(saved.lang.as_deref() == Some("en"));
     LAZY.set(saved.lazy_start.unwrap_or(lazy_default));
     SOUND.set(saved.sound.unwrap_or(true));
+    TOOL_STYLE.set(ToolStyle::from_key(
+        saved.tool_style.as_deref().unwrap_or_default(),
+    ));
 }
 
 fn save() -> std::io::Result<()> {
@@ -95,14 +172,15 @@ fn save() -> std::io::Result<()> {
     std::fs::write(
         p,
         format!(
-            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\n",
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\ntool_style = \"{}\"\n",
             lazy(),
-            sound()
+            sound(),
+            tool_style().key()
         ),
     )
 }
 
-const ROWS: usize = 5;
+const ROWS: usize = 6;
 
 pub(super) struct Menu {
     sel: usize,
@@ -125,7 +203,9 @@ impl Menu {
             KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(ROWS - 1),
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
+                let delta = if code == KeyCode::Left { -1 } else { 1 };
                 match self.sel {
+                    5 => TOOL_STYLE.set(tool_style().step(delta)),
                     0 => LIGHT.set(!light()),
                     1 => EN.set(!is_en()),
                     2 => CATPPUCCIN.set(!catppuccin()),
@@ -179,6 +259,7 @@ impl Menu {
                     tr("No", "Off")
                 }),
             ),
+            (tr("Comandos", "Tools"), value(tool_style().label())),
         ];
         let mut lines: Vec<Line<'static>> = rows
             .iter()
@@ -222,6 +303,22 @@ impl Menu {
 mod tests {
     use super::*;
     use ratatui::style::Color;
+
+    #[test]
+    fn sixth_row_cycles_tool_style() {
+        let mut m = Menu::new();
+        for _ in 0..5 {
+            m.on_key(KeyCode::Down);
+        }
+        let s = tool_style();
+        let key = theme_key();
+        m.on_key(KeyCode::Enter);
+        assert_ne!(tool_style(), s);
+        assert_ne!(theme_key(), key);
+        m.on_key(KeyCode::Left);
+        assert_eq!(tool_style(), s);
+        assert_eq!(ToolStyle::from_key("bogus"), ToolStyle::Dim);
+    }
 
     #[test]
     fn fifth_row_toggles_sound() {
