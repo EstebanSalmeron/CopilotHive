@@ -1,7 +1,7 @@
 //! Read-only Git commit graph and diff viewer (`v`).
 use super::settings::tr;
 use super::theme::*;
-use super::widgets::{block, trunc};
+use super::widgets::{block, trunc, trunc_start};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
@@ -1952,7 +1952,7 @@ impl View {
                 let bg = selected.then(c_surface);
                 let badge = format!("{}{} ", sf.xy[0], sf.xy[1]);
                 let badge_c = worktree_status_color(sf.xy);
-                let path = trunc(&sf.display, w.saturating_sub(badge.width()));
+                let path = trunc_start(&sf.display, w.saturating_sub(badge.width()));
                 let used = badge.width() + path.width();
                 let mut spans = vec![
                     Span::styled(badge, style_bg(bold(badge_c), bg)),
@@ -1975,7 +1975,7 @@ impl View {
                 let stat_add = cf.added.map(|n| format!(" +{n}")).unwrap_or_default();
                 let stat_del = cf.deleted.map(|n| format!(" -{n}")).unwrap_or_default();
                 let stat_w = stat_add.width() + stat_del.width();
-                let path = trunc(&cf.display, w.saturating_sub(badge.width() + stat_w));
+                let path = trunc_start(&cf.display, w.saturating_sub(badge.width() + stat_w));
                 let mut used = badge.width() + path.width() + stat_w;
                 let mut spans = vec![
                     Span::styled(badge, style_bg(bold(badge_c), bg)),
@@ -2021,7 +2021,7 @@ impl View {
             match selected_file {
                 Some(p) => format!(
                     " Diff · {} ",
-                    trunc(p, area.width.saturating_sub(14) as usize)
+                    trunc_start(p, area.width.saturating_sub(14) as usize)
                 ),
                 None => " Diff ".into(),
             },

@@ -44,6 +44,26 @@ pub(super) fn trunc(s: &str, w: usize) -> String {
     out
 }
 
+/// Like `trunc`, but keeps the end of the string (e.g. a file name).
+pub(super) fn trunc_start(s: &str, w: usize) -> String {
+    if s.width() <= w {
+        return s.into();
+    }
+    let mut tail = Vec::new();
+    let mut cw = 0;
+    for c in s.chars().rev() {
+        let x = c.width().unwrap_or(0);
+        if cw + x + 1 > w {
+            break;
+        }
+        tail.push(c);
+        cw += x;
+    }
+    let mut out = String::from("…");
+    out.extend(tail.into_iter().rev());
+    out
+}
+
 pub(super) fn fmt_dur(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 60 {
@@ -1875,6 +1895,13 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use serde_json::json;
+
+    #[test]
+    fn trunc_start_keeps_the_end() {
+        assert_eq!(trunc_start("src/tui/git.rs", 20), "src/tui/git.rs");
+        assert_eq!(trunc_start("src/tui/git.rs", 8), "…/git.rs");
+        assert_eq!(trunc_start("abc", 0), "…");
+    }
 
     #[test]
     fn blink_is_brief_and_faster_when_working() {
