@@ -24,6 +24,7 @@ mod mcp;
 mod modals;
 mod multi;
 mod open;
+mod pr;
 mod prompts;
 mod session;
 mod settings;
@@ -71,6 +72,7 @@ enum Msg {
     History(history::Loaded),
     Open(open::Loaded),
     Git(git::Loaded),
+    Pr(pr::Loaded),
     MonthUsage(HashMap<String, u64>),
     LastPrompts(HashMap<String, String>),
 }
@@ -575,6 +577,7 @@ pub struct App {
     history: Option<history::History>,
     open: Option<open::Browser>,
     git: Option<git::View>,
+    pr: Option<pr::View>,
     settings: Option<settings::Menu>,
     mcp: Option<mcp::Menu>,
     multi: Option<multi::Picker>,
@@ -686,6 +689,19 @@ impl App {
             self.handle_git_action(act);
             return;
         }
+        if let Msg::Pr(ev) = m {
+            if let Some(note) = pr::done_note(&ev)
+                && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+            {
+                t.push(Item::Note(note));
+            }
+            let act = self
+                .pr
+                .as_mut()
+                .map_or(pr::Action::None, |p| p.on_loaded(ev));
+            self.handle_pr_action(act);
+            return;
+        }
         // Late messages from a closed tab find no id and are dropped.
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
@@ -760,6 +776,7 @@ impl App {
             Msg::History(_)
             | Msg::Open(_)
             | Msg::Git(_)
+            | Msg::Pr(_)
             | Msg::MonthUsage(_)
             | Msg::LastPrompts(_)
             | Msg::NewVersion(_)
@@ -769,6 +786,7 @@ impl App {
 
     fn animating(&self) -> bool {
         self.git.as_ref().is_some_and(git::View::loading)
+            || self.pr.as_ref().is_some_and(pr::View::loading)
             || self.finder.as_ref().is_some_and(finder::Finder::loading)
             || self.tabs[self.current]
                 .code
@@ -934,6 +952,11 @@ impl App {
         if let Some(g) = &mut self.git {
             let (dirty, act) = g.on_mouse(m);
             self.handle_git_action(act);
+            return dirty;
+        }
+        if let Some(p) = &mut self.pr {
+            let (dirty, act) = p.on_mouse(m);
+            self.handle_pr_action(act);
             return dirty;
         }
         if matches!(
@@ -1116,6 +1139,7 @@ impl App {
             || self.mcp.is_some()
             || self.open.is_some()
             || self.git.is_some()
+            || self.pr.is_some()
             || self.history.is_some()
             || self.jump.is_some()
             || self.finder.is_some()
@@ -1158,6 +1182,7 @@ impl App {
         let quit = self.on_key_inner(k);
         self.track_current();
         self.sync_git_tab();
+        self.sync_pr_tab();
         quit
     }
 
@@ -1455,6 +1480,54 @@ impl App {
             }
             return false;
         }
+        if let Some(p) = &self.pr {
+            let asking = p.asking();
+            match code {
+                _ if asking => {}
+                KeyCode::Char('}') if settings::group_nav() => return self.switch_group(1),
+                KeyCode::Char('{') if settings::group_nav() => return self.switch_group(-1),
+                KeyCode::Char('`' | '§') => {
+                    self.toggle_last_tab();
+                    return false;
+                }
+                KeyCode::Char('v') => {
+                    self.open_git();
+                    return false;
+                }
+                KeyCode::Char('s') => {
+                    self.pr = None;
+                    self.dash = Dash::Full;
+                    self.focus = Pane::Transcript;
+                    return false;
+                }
+                KeyCode::Char('d') => {
+                    self.pr = None;
+                    self.dash = match self.dash {
+                        Dash::Side | Dash::Full => Dash::Hidden,
+                        Dash::Hidden => Dash::Side,
+                    };
+                    return false;
+                }
+                KeyCode::Char('?') => {
+                    self.help = true;
+                    return false;
+                }
+                KeyCode::Char('q') => {
+                    if self.tabs.iter().any(Tab::working) {
+                        self.confirm = Some(Confirm::Quit);
+                        return false;
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+            let act = self
+                .pr
+                .as_mut()
+                .map_or(pr::Action::None, |p| p.on_key(code));
+            self.handle_pr_action(act);
+            return false;
+        }
         if self.git.is_some() {
             let picking = self.git.as_ref().is_some_and(git::View::picker_open);
             match code {
@@ -1470,6 +1543,10 @@ impl App {
                 KeyCode::Char('{') if settings::group_nav() => return self.switch_group(-1),
                 KeyCode::Char('`' | '§') => {
                     self.toggle_last_tab();
+                    return false;
+                }
+                KeyCode::Char('P') => {
+                    self.open_pr();
                     return false;
                 }
                 KeyCode::Char('s') => {
@@ -1676,6 +1753,7 @@ impl App {
                 }
             }
             KeyCode::Char('v') => self.open_git(),
+            KeyCode::Char('P') => self.open_pr(),
             KeyCode::Char('A') if t.allow_all => t.set_allow_all(false),
             KeyCode::Char('A') => self.confirm = Some(Confirm::AllowAll),
             KeyCode::Char('m') => self.open_selector(true),
@@ -1848,6 +1926,7 @@ impl App {
     /// Shows `path` in the current tab's code browser, rooted at the project `root` it belongs to.
     fn show_in_code(&mut self, root: PathBuf, path: PathBuf) {
         self.git = None;
+        self.pr = None;
         if self.dash == Dash::Full {
             self.dash = Dash::Side;
         }
@@ -1923,6 +2002,7 @@ impl App {
     /// Toggles the DB console in the right-hand panel (replaces the code browser).
     fn open_db(&mut self) {
         self.git = None;
+        self.pr = None;
         if self.dash == Dash::Full {
             self.dash = Dash::Side;
         }
@@ -1953,6 +2033,7 @@ impl App {
     /// Toggles the Kubernetes viewer in the right-hand panel.
     fn open_k8s(&mut self) {
         self.git = None;
+        self.pr = None;
         if self.dash == Dash::Full {
             self.dash = Dash::Side;
         }
@@ -1977,6 +2058,7 @@ impl App {
         self.focus = Pane::Transcript;
         let dirs = Self::tab_dirs(&self.tabs[self.current]);
         let (view, act) = git::View::open(dirs);
+        self.pr = None;
         self.git = Some(view);
         self.handle_git_action(act);
     }
@@ -1996,6 +2078,61 @@ impl App {
             _ => return,
         };
         self.handle_git_action(act);
+    }
+
+    /// Opens the pull request view for the current tab's folder(s).
+    fn open_pr(&mut self) {
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
+        self.focus = Pane::Transcript;
+        let (view, act) = pr::View::open(Self::tab_dirs(&self.tabs[self.current]));
+        self.git = None;
+        self.pr = Some(view);
+        self.handle_pr_action(act);
+    }
+
+    /// Like `sync_git_tab`, for the pull request view.
+    fn sync_pr_tab(&mut self) {
+        if self.custom_empty() {
+            self.pr = None;
+            return;
+        }
+        let Some(cur) = self.tabs.get(self.current) else {
+            return;
+        };
+        if self
+            .pr
+            .as_ref()
+            .is_some_and(|p| p.dirs() != Self::tab_dirs(cur).as_slice())
+        {
+            self.open_pr();
+        }
+    }
+
+    /// Runs `gh` off the UI thread; the reply is tagged with the tab that asked.
+    fn handle_pr_action(&mut self, act: pr::Action) {
+        match act {
+            pr::Action::None => {}
+            pr::Action::Close => self.pr = None,
+            act => {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let tx = self.tx.clone();
+                    let id = self.tabs[self.current].id;
+                    rt.spawn_blocking(move || {
+                        if let Some(res) = pr::perform(act) {
+                            let _ = tx.send((id, Msg::Pr(res)));
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Refreshes a pull request whose checks are still running.
+    fn poll_pr(&mut self) {
+        let act = self.pr.as_mut().map_or(pr::Action::None, pr::View::poll);
+        self.handle_pr_action(act);
     }
 
     fn handle_git_action(&mut self, act: git::Action) {
@@ -2462,6 +2599,7 @@ pub async fn run(
         history: None,
         open: None,
         git: None,
+        pr: None,
         settings: None,
         mcp: None,
         multi: None,
@@ -2565,6 +2703,7 @@ async fn event_loop(
             last_tick = Instant::now();
             app.tick += 1;
             app.poll_db();
+            app.poll_pr();
             dirty |= app.poll_k8s();
             if app.tick.is_multiple_of(10) {
                 dirty |= app.refresh_branches();
@@ -2630,6 +2769,7 @@ mod tests {
             history: None,
             open: None,
             git: None,
+            pr: None,
             settings: None,
             mcp: None,
             multi: None,

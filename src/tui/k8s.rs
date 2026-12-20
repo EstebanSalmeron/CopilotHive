@@ -1773,7 +1773,7 @@ fn parse_namespaces(out: &str) -> Vec<String> {
     out.split_whitespace().map(str::to_string).collect()
 }
 
-fn now_unix_secs() -> i64 {
+pub(super) fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1952,7 +1952,7 @@ fn context_border_color(ctx: Option<&str>, focused: bool) -> Color {
 }
 
 /// Formats an RFC3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as compact k8s age (`5m`, `3h`, `12d`).
-fn format_age(ts: &str, now_secs: i64) -> String {
+pub(super) fn format_age(ts: &str, now_secs: i64) -> String {
     let Some(created) = parse_rfc3339_utc(ts) else {
         return String::new();
     };
@@ -1968,7 +1968,7 @@ fn format_age(ts: &str, now_secs: i64) -> String {
     }
 }
 
-fn parse_rfc3339_utc(ts: &str) -> Option<i64> {
+pub(super) fn parse_rfc3339_utc(ts: &str) -> Option<i64> {
     let b = ts.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
         return None;
