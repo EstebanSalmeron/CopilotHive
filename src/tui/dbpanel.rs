@@ -448,7 +448,7 @@ impl Panel {
         self.editor = Editor::default();
         self.editor.insert_str(sql);
         self.focus = Focus::Console;
-        if db::is_read_only(sql) {
+        if db::is_read_only(sql) || super::settings::kamikaze() {
             self.run(sql.to_string());
         } else {
             self.note(
@@ -646,7 +646,7 @@ impl Panel {
     fn submit_console(&mut self) {
         let sql = self.editor.text.clone();
         let prod = self.active().is_some_and(|c| c.env == Env::Prod);
-        if prod && !db::is_read_only(&sql) {
+        if prod && !super::settings::kamikaze() && !db::is_read_only(&sql) {
             self.note(
                 true,
                 "PROD · write statement — press y to run, anything else cancels",
@@ -1528,6 +1528,11 @@ mod tests {
         assert!(p.confirm_sql.is_some());
         p.on_key(KeyCode::Char('n'), KeyModifiers::NONE);
         assert!(p.confirm_sql.is_none() && p.rx.is_none());
+        // Kamikaze mode runs the write without asking.
+        crate::tui::settings::set_kamikaze(true);
+        p.on_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(p.confirm_sql.is_none() && p.rx.is_some());
+        crate::tui::settings::set_kamikaze(false);
     }
 
     #[test]

@@ -252,5 +252,15 @@ pub(super) fn new_tab(
         prompts: prx,
         ctl: crx,
     });
+    if super::settings::kamikaze() {
+        tab.set_allow_all(true);
+        tab.push(super::Item::Note(
+            super::settings::tr(
+                "↯ modo kamikaze: se aprobará todo sin preguntar",
+                "↯ kamikaze mode: everything will be approved without asking",
+            )
+            .into(),
+        ));
+    }
     tab
 }

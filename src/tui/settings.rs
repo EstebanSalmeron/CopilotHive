@@ -20,6 +20,7 @@ thread_local! {
     static OPEN_RECENT: Cell<bool> = const { Cell::new(false) };
     static SOUND: Cell<bool> = const { Cell::new(true) };
     static GROUP_NAV: Cell<bool> = const { Cell::new(true) };
+    static KAMIKAZE: Cell<bool> = const { Cell::new(false) };
     static TOOL_STYLE: Cell<ToolStyle> = const { Cell::new(ToolStyle::Dim) };
 }
 
@@ -95,6 +96,16 @@ pub fn group_nav() -> bool {
     GROUP_NAV.get()
 }
 
+/// Kamikaze mode: every permission and write approval is skipped (off by default).
+pub fn kamikaze() -> bool {
+    KAMIKAZE.get()
+}
+
+#[cfg(test)]
+pub fn set_kamikaze(on: bool) {
+    KAMIKAZE.set(on);
+}
+
 pub fn tool_style() -> ToolStyle {
     TOOL_STYLE.get()
 }
@@ -150,6 +161,7 @@ struct Saved {
     open_recent: Option<bool>,
     group_nav: Option<bool>,
     tool_style: Option<String>,
+    kamikaze: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -170,6 +182,7 @@ pub fn load(lazy_default: bool) {
     SOUND.set(saved.sound.unwrap_or(true));
     OPEN_RECENT.set(saved.open_recent.unwrap_or(false));
     GROUP_NAV.set(saved.group_nav.unwrap_or(true));
+    KAMIKAZE.set(saved.kamikaze.unwrap_or(false));
     TOOL_STYLE.set(ToolStyle::from_key(
         saved.tool_style.as_deref().unwrap_or_default(),
     ));
@@ -188,17 +201,18 @@ fn save() -> std::io::Result<()> {
     std::fs::write(
         p,
         format!(
-            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ngroup_nav = {}\ntool_style = \"{}\"\n",
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ngroup_nav = {}\ntool_style = \"{}\"\nkamikaze = {}\n",
             lazy(),
             sound(),
             open_recent(),
             group_nav(),
-            tool_style().key()
+            tool_style().key(),
+            kamikaze()
         ),
     )
 }
 
-const ROWS: usize = 8;
+const ROWS: usize = 9;
 
 pub(super) struct Menu {
     sel: usize,
@@ -231,6 +245,7 @@ impl Menu {
                     2 => CATPPUCCIN.set(!catppuccin()),
                     3 => LAZY.set(!lazy()),
                     4 => SOUND.set(!sound()),
+                    8 => KAMIKAZE.set(!kamikaze()),
                     _ => {}
                 }
                 self.error = save().err().map(|e| e.to_string());
@@ -296,6 +311,10 @@ impl Menu {
                     tr("Sin atajos", "No keys")
                 }),
             ),
+            (
+                "Kamikaze",
+                value(if kamikaze() { tr("Sí", "Yes") } else { "No" }),
+            ),
         ];
         let mut lines: Vec<Line<'static>> = rows
             .iter()
@@ -310,6 +329,15 @@ impl Menu {
             })
             .collect();
         lines.push(Line::default());
+        if kamikaze() {
+            lines.push(Line::styled(
+                tr(
+                    "⚠ No se pide aprobación para nada",
+                    "⚠ Nothing asks for approval",
+                ),
+                bold(c_error()),
+            ));
+        }
         lines.push(Line::styled(
             tr(
                 "↑↓ elegir · Enter/←→ cambiar · Esc cerrar",
@@ -380,6 +408,19 @@ mod tests {
         assert!(!group_nav());
         m.on_key(KeyCode::Enter);
         assert!(group_nav());
+    }
+
+    #[test]
+    fn ninth_row_toggles_kamikaze_which_is_off_by_default() {
+        let mut m = Menu::new();
+        assert!(!kamikaze());
+        for _ in 0..8 {
+            m.on_key(KeyCode::Down);
+        }
+        m.on_key(KeyCode::Enter);
+        assert!(kamikaze());
+        m.on_key(KeyCode::Enter);
+        assert!(!kamikaze());
     }
 
     #[test]
