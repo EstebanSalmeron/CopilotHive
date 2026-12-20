@@ -256,8 +256,8 @@ pub(super) fn new_tab(
         tab.set_allow_all(true);
         tab.push(super::Item::Note(
             super::settings::tr(
-                "↯ modo kamikaze: se aprobará todo sin preguntar",
-                "↯ kamikaze mode: everything will be approved without asking",
+                "↯ modo kamikaze: los permisos del agente se aprueban solos",
+                "↯ kamikaze mode: agent permissions are approved without asking",
             )
             .into(),
         ));

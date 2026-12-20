@@ -96,7 +96,8 @@ pub fn group_nav() -> bool {
     GROUP_NAV.get()
 }
 
-/// Kamikaze mode: every permission and write approval is skipped (off by default).
+/// Kamikaze mode: agent permission requests are approved without asking (off by default).
+/// The SQL console's write guards stay on.
 pub fn kamikaze() -> bool {
     KAMIKAZE.get()
 }
@@ -332,8 +333,8 @@ impl Menu {
         if kamikaze() {
             lines.push(Line::styled(
                 tr(
-                    "⚠ No se pide aprobación para nada",
-                    "⚠ Nothing asks for approval",
+                    "⚠ El agente no pide permisos",
+                    "⚠ The agent asks no permission",
                 ),
                 bold(c_error()),
             ));
