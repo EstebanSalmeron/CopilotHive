@@ -104,7 +104,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `Ctrl+P` | Fuzzy-find a file in the session's projects and open it in the code browser |
 | `D` | SQL console (`/db` too; `/db @name <question>` asks the agent for SQL on that connection) |
 | `v` | Git view (commit graph, changed files, diffs); `b` inside it switches or creates branches |
-| `P` | Pull requests: `↑↓`/`Enter` pick one · `1`/`2`/`3` conversation, checks, diff (`n`/`N` next file) · `t` draft/ready · `m` merge · `r` refresh · `o` browser · `Esc` back |
+| `P` | Pull requests: `↑↓`/`Enter` pick one · `1`/`2`/`3` conversation, checks, diff (file list + changes; `n`/`N` or click to change file) · `t` draft/ready · `m` merge · `r` refresh · `o` browser · `Esc` back |
 | `]` / `[` | Cycle pane focus (or mouse click / scroll wheel) |
 | `y` / `n` / `a` | Approve / deny / always approve permission (`!` jumps to next pending) |
 | `m` / `e` | Change model / reasoning effort |

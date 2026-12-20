@@ -25,7 +25,7 @@ const MAX_DIFF_LINES: usize = 5000;
 const LIST_FIELDS: &str =
     "number,title,isDraft,headRefName,author,updatedAt,url,statusCheckRollup,reviewDecision";
 const VIEW_FIELDS: &str = "number,title,body,state,isDraft,url,author,baseRefName,headRefName,\
-headRefOid,additions,deletions,changedFiles,files,mergeable,mergeStateStatus,reviewDecision,\
+headRefOid,additions,deletions,changedFiles,mergeable,mergeStateStatus,reviewDecision,\
 latestReviews,reviewRequests,reviews,comments,statusCheckRollup,updatedAt";
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -105,7 +105,6 @@ pub(super) struct Pr {
     additions: u64,
     deletions: u64,
     changed: u64,
-    files: Vec<(String, u64, u64)>,
     mergeable: String,
     merge_state: String,
     review: String,
@@ -426,16 +425,6 @@ fn parse_pr(v: &Value) -> Pr {
         additions: count("additions"),
         deletions: count("deletions"),
         changed: count("changedFiles"),
-        files: array(&v["files"])
-            .iter()
-            .map(|f| {
-                (
-                    one_line(&f["path"]),
-                    f["additions"].as_u64().unwrap_or(0),
-                    f["deletions"].as_u64().unwrap_or(0),
-                )
-            })
-            .collect(),
         mergeable: one_line(&v["mergeable"]),
         merge_state: one_line(&v["mergeStateStatus"]),
         review: one_line(&v["reviewDecision"]),
@@ -539,6 +528,8 @@ struct Detail {
     pr: Option<Box<Pr>>,
     tab: Tab,
     scroll: usize,
+    /// Selected file of the diff tab.
+    file: usize,
     diff: Option<Result<String, String>>,
     diff_req: u64,
 }
@@ -563,7 +554,8 @@ pub(super) struct View {
     keys_hit: Vec<(Rect, KeyCode)>,
     page: usize,
     total: usize,
-    file_rows: Vec<usize>,
+    /// Files in the diff as last drawn.
+    files: usize,
 }
 
 impl View {
@@ -586,7 +578,7 @@ impl View {
             keys_hit: vec![],
             page: 1,
             total: 0,
-            file_rows: vec![],
+            files: 0,
         };
         let act = v.reload();
         (v, act)
@@ -652,6 +644,7 @@ impl View {
             pr: None,
             tab: Tab::Conversation,
             scroll: 0,
+            file: 0,
             diff: None,
             diff_req: 0,
         });
@@ -831,8 +824,8 @@ impl View {
             KeyCode::Char(c @ '1'..='3') => return self.set_tab(TABS[c as usize - '1' as usize]),
             KeyCode::Left | KeyCode::Char('h') => return self.step_tab(TABS.len() - 1),
             KeyCode::Right | KeyCode::Char('l') => return self.step_tab(1),
-            KeyCode::Char('n') => self.jump_file(true),
-            KeyCode::Char('N') => self.jump_file(false),
+            KeyCode::Char('n') => self.step_file(true),
+            KeyCode::Char('N') => self.step_file(false),
             KeyCode::Char('o') => return self.run(Op::Browse),
             KeyCode::Char('t') if !self.busy => {
                 if let Some(pr) = self.detail.as_ref().and_then(|d| d.pr.as_ref())
@@ -886,17 +879,25 @@ impl View {
         self.set_tab(TABS[(i + by) % TABS.len()])
     }
 
-    fn jump_file(&mut self, forward: bool) {
-        let Some(d) = &mut self.detail else {
-            return;
-        };
-        let target = if forward {
-            self.file_rows.iter().find(|&&r| r > d.scroll)
+    fn select_file(&mut self, i: usize) {
+        if let Some(d) = &mut self.detail
+            && d.tab == Tab::Files
+            && i < self.files
+        {
+            d.file = i;
+            d.scroll = 0;
+        }
+    }
+
+    fn step_file(&mut self, forward: bool) {
+        let Some(d) = &self.detail else { return };
+        let i = if forward {
+            d.file + 1
         } else {
-            self.file_rows.iter().rev().find(|&&r| r < d.scroll)
+            d.file.saturating_sub(1)
         };
-        if let Some(&r) = target {
-            d.scroll = r.min(self.total.saturating_sub(self.page));
+        if i != d.file {
+            self.select_file(i);
         }
     }
 
@@ -917,6 +918,10 @@ impl View {
                     return (true, self.set_tab(tab));
                 }
                 if let Some(&(_, i)) = self.rows.iter().find(|(r, _)| r.contains(at)) {
+                    if self.detail.is_some() {
+                        self.select_file(i);
+                        return (true, Action::None);
+                    }
                     return (true, self.open_entry(i));
                 }
                 return (false, Action::None);
@@ -940,7 +945,7 @@ impl View {
         vec![
             ("←→/123", tr("pestaña", "tab")),
             ("↑↓/jk", "scroll"),
-            ("n/N", tr("archivo", "file")),
+            ("n/N", tr("archivo del diff", "diff file")),
             ("t", tr("borrador/listo", "draft/ready")),
             ("m", "merge"),
             ("r", tr("refrescar", "refresh")),
@@ -1135,7 +1140,7 @@ impl View {
                     pr.comments.len()
                 ),
                 Tab::Checks => format!(" {} Checks ({}) ", i + 1, pr.checks.len()),
-                Tab::Files => format!(" {} {} ({}) ", i + 1, tr("Archivos", "Files"), pr.changed),
+                Tab::Files => format!(" {} Diff ({}) ", i + 1, pr.changed),
             };
             let lw = label.width() as u16;
             self.tabs_hit
@@ -1157,12 +1162,89 @@ impl View {
         let blk = block("", c_accent());
         let inner = blk.inner(body);
         f.render_widget(blk, body);
-        let iw = inner.width as usize;
-        self.file_rows.clear();
+        let mut inner = inner;
         let lines = match d.tab {
-            Tab::Conversation => conversation(pr, iw),
-            Tab::Checks => checks_tab(&pr.checks, iw, tick),
-            Tab::Files => files_tab(pr, d.diff.as_ref(), iw, &mut self.file_rows),
+            Tab::Conversation => conversation(pr, inner.width as usize),
+            Tab::Checks => checks_tab(&pr.checks, inner.width as usize, tick),
+            Tab::Files => match &d.diff {
+                None => vec![Line::styled(
+                    format!(
+                        "{} {}",
+                        spinner(tick),
+                        tr("Cargando diff…", "Loading diff…")
+                    ),
+                    fg(c_dim()),
+                )],
+                Some(Err(e)) => wrapped(e, inner.width as usize, c_error()),
+                Some(Ok(diff)) => {
+                    let files = split_diff(diff);
+                    d.file = d.file.min(files.len().saturating_sub(1));
+                    self.files = files.len();
+                    // Side by side when there is room, else the list on top.
+                    let wide = inner.width >= 90;
+                    let [list, rule, rest] = if wide {
+                        Layout::horizontal([
+                            Constraint::Length((inner.width / 3).min(44)),
+                            Constraint::Length(1),
+                            Constraint::Min(1),
+                        ])
+                        .areas(inner)
+                    } else {
+                        Layout::vertical([
+                            Constraint::Length((files.len() as u16).min(inner.height / 3).max(1)),
+                            Constraint::Length(1),
+                            Constraint::Min(1),
+                        ])
+                        .areas(inner)
+                    };
+                    let first = (d.file + 1).saturating_sub(list.height as usize);
+                    for (row, (i, file)) in files
+                        .iter()
+                        .enumerate()
+                        .skip(first)
+                        .take(list.height as usize)
+                        .enumerate()
+                    {
+                        let r = Rect::new(list.x, list.y + row as u16, list.width, 1);
+                        self.rows.push((r, i));
+                        let line = file_row(
+                            &file.path,
+                            file.added,
+                            file.deleted,
+                            list.width as usize,
+                            i == d.file,
+                        );
+                        f.render_widget(Paragraph::new(line), r);
+                    }
+                    let sep: Vec<Line> = if wide {
+                        vec![Line::styled("│", fg(c_border())); rule.height as usize]
+                    } else {
+                        vec![Line::styled(
+                            "─".repeat(rule.width as usize),
+                            fg(c_border()),
+                        )]
+                    };
+                    f.render_widget(Paragraph::new(sep), rule);
+                    let [title, code] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(rest);
+                    inner = code;
+                    match files.get(d.file) {
+                        Some(file) => {
+                            let head = format!(" {}/{}  n/N", d.file + 1, files.len());
+                            let room = (title.width as usize).saturating_sub(head.width() + 1);
+                            f.render_widget(
+                                Paragraph::new(Line::from(vec![
+                                    Span::styled(trunc_start(&file.path, room), bold(c_accent())),
+                                    Span::styled(head, fg(c_dim())),
+                                ])),
+                                title,
+                            );
+                            diff_lines(file, inner.width as usize)
+                        }
+                        None => vec![Line::styled(tr("Sin cambios.", "No changes."), fg(c_dim()))],
+                    }
+                }
+            },
         };
         self.page = inner.height as usize;
         self.total = lines.len();
@@ -1274,6 +1356,13 @@ impl View {
             }
             None => {
                 let mut b = vec![];
+                if self.detail.as_ref().is_some_and(|d| d.tab != Tab::Files) {
+                    b.push((
+                        key('3'),
+                        tr("Ver diff", "View diff").to_string(),
+                        c_purple(),
+                    ));
+                }
                 if pr.state == "OPEN" {
                     let label = if pr.draft {
                         tr("Listo para revisión", "Ready for review")
@@ -1600,61 +1689,142 @@ fn checks_tab(checks: &[Check], width: usize, tick: u64) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// File summary followed by the whole diff; `file_rows` receives the line of each file header.
-fn files_tab(
-    pr: &Pr,
-    diff: Option<&Result<String, String>>,
-    width: usize,
-    file_rows: &mut Vec<usize>,
-) -> Vec<Line<'static>> {
-    let mut out: Vec<Line> = pr
-        .files
-        .iter()
-        .map(|(path, add, del)| {
-            let stats = format!("+{add} −{del}");
-            let path = trunc_start(path, width.saturating_sub(stats.width() + 2));
-            let pad = width.saturating_sub(path.width() + stats.width() + 1);
-            Line::from(vec![
-                Span::styled(path, fg(c_fg())),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(format!("+{add}"), fg(c_ok())),
-                Span::styled(format!(" −{del}"), fg(c_error())),
-            ])
-        })
-        .collect();
-    out.push(Line::default());
-    match diff {
-        None => out.push(Line::styled(
-            tr("Cargando diff…", "Loading diff…"),
-            fg(c_dim()),
-        )),
-        Some(Err(e)) => out.extend(wrapped(e, width, c_error())),
-        Some(Ok(diff)) => {
-            let mut lines = diff.lines();
-            for raw in lines.by_ref().take(MAX_DIFF_LINES) {
-                let line = clean(raw);
-                if let Some(names) = line.strip_prefix("diff --git ") {
-                    let name = names.rsplit_once(" b/").map_or(names, |(_, n)| n);
-                    file_rows.push(out.len());
-                    let head = format!("▾ {} ", trunc_start(name, width.saturating_sub(3)));
-                    let rule = "─".repeat(width.saturating_sub(head.width()));
-                    out.push(Line::styled(format!("{head}{rule}"), bold(c_accent())));
-                    continue;
-                }
-                out.push(super::git::style_diff_line(&line));
-            }
-            if lines.next().is_some() {
-                out.push(Line::styled(
-                    tr(
-                        "… diff truncado (o para verlo en el navegador)",
-                        "… diff truncated (o to see it in the browser)",
-                    ),
-                    fg(c_attention()),
-                ));
-            }
+/// One file of a unified diff.
+struct FileDiff<'a> {
+    path: String,
+    added: usize,
+    deleted: usize,
+    lines: Vec<&'a str>,
+}
+
+/// Splits `gh pr diff` output into files, dropping the git header lines before the first hunk.
+fn split_diff(diff: &str) -> Vec<FileDiff<'_>> {
+    let mut out: Vec<FileDiff> = vec![];
+    let mut in_hunk = false;
+    for line in diff.lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            let name = names.rsplit_once(" b/").map_or(names, |(_, n)| n);
+            out.push(FileDiff {
+                path: clean(name),
+                added: 0,
+                deleted: 0,
+                lines: vec![],
+            });
+            in_hunk = false;
+            continue;
         }
+        let Some(f) = out.last_mut() else { continue };
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if !in_hunk {
+            // Renames, mode changes and binary files have no hunk to show.
+            if ["rename ", "Binary ", "new file", "deleted file"]
+                .iter()
+                .any(|p| line.starts_with(p))
+            {
+                f.lines.push(line);
+            }
+            continue;
+        } else if line.starts_with('+') {
+            f.added += 1;
+        } else if line.starts_with('-') {
+            f.deleted += 1;
+        }
+        f.lines.push(line);
     }
     out
+}
+
+/// `@@ -12,7 +14,9 @@` → `(12, 14)`.
+fn hunk_start(line: &str) -> Option<(usize, usize)> {
+    let mut parts = line.split_whitespace().skip(1);
+    let mut start = |sign| {
+        let range = parts.next()?.strip_prefix(sign)?;
+        range.split(',').next()?.parse().ok()
+    };
+    Some((start('-')?, start('+')?))
+}
+
+/// The changed lines of one file, with old/new line numbers and long lines wrapped.
+fn diff_lines(file: &FileDiff, width: usize) -> Vec<Line<'static>> {
+    const GUTTER: usize = 10;
+    let (mut old, mut new) = (0, 0);
+    let mut out = vec![];
+    for raw in file.lines.iter().take(MAX_DIFF_LINES) {
+        let line = clean(raw);
+        let num = |n: usize| format!("{n:>4}");
+        let blank = "    ".to_string();
+        let (a, b) =
+            if let Some((o, n)) = line.starts_with("@@").then(|| hunk_start(&line)).flatten() {
+                (old, new) = (o, n);
+                (blank.clone(), blank.clone())
+            } else if line.starts_with('+') {
+                new += 1;
+                (blank.clone(), num(new - 1))
+            } else if line.starts_with('-') {
+                old += 1;
+                (num(old - 1), blank.clone())
+            } else if line.starts_with(' ') || line.is_empty() {
+                old += 1;
+                new += 1;
+                (num(old - 1), num(new - 1))
+            } else {
+                (blank.clone(), blank.clone())
+            };
+        // Inside a hunk `+++`/`---` are changed lines, not file headers.
+        let styled = if line.starts_with('+') {
+            Line::styled(line, fg(c_ok()))
+        } else if line.starts_with('-') {
+            Line::styled(line, fg(c_error()))
+        } else {
+            super::git::style_diff_line(&line)
+        };
+        let rows = markdown::wrap(&styled, width.saturating_sub(GUTTER));
+        for (i, row) in rows.into_iter().enumerate() {
+            let gutter = if i == 0 {
+                format!("{a} {b} ")
+            } else {
+                " ".repeat(GUTTER)
+            };
+            let style = row.spans.first().map_or(row.style, |s| s.style);
+            let mut spans = vec![Span::styled(gutter, fg(c_dim()))];
+            spans.extend(
+                row.spans
+                    .into_iter()
+                    .map(|s| Span::styled(s.content, style)),
+            );
+            out.push(Line::from(spans));
+        }
+    }
+    if file.lines.len() > MAX_DIFF_LINES {
+        out.push(Line::styled(
+            tr(
+                "… diff truncado (o para verlo en el navegador)",
+                "… diff truncated (o to see it in the browser)",
+            ),
+            fg(c_attention()),
+        ));
+    }
+    out
+}
+
+/// A row of the file list: path on the left, `+a −d` on the right.
+fn file_row(path: &str, added: usize, deleted: usize, width: usize, sel: bool) -> Line<'static> {
+    let stats = format!("+{added} −{deleted}");
+    let path = trunc_start(path, width.saturating_sub(stats.width() + 3));
+    let pad = width.saturating_sub(path.width() + stats.width() + 2);
+    let line = Line::from(vec![
+        Span::styled(if sel { "▌" } else { " " }, fg(c_accent())),
+        Span::styled(path, if sel { bold(c_accent()) } else { fg(c_fg()) }),
+        Span::raw(" ".repeat(pad + 1)),
+        Span::styled(format!("+{added}"), fg(c_ok())),
+        Span::styled(format!(" −{deleted}"), fg(c_error())),
+    ]);
+    if sel {
+        line.style(fg(c_fg()).bg(c_surface()))
+    } else {
+        line
+    }
 }
 
 #[cfg(test)]
@@ -1697,6 +1867,7 @@ mod tests {
             pr: Some(Box::new(pr)),
             tab: Tab::Conversation,
             scroll: 0,
+            file: 0,
             diff: None,
             diff_req: 0,
         });
@@ -1800,5 +1971,38 @@ mod tests {
         newer.head_oid = "def456".into();
         v.on_loaded(Loaded::Pr(99, Ok(Box::new(newer))));
         assert!(!v.asking());
+    }
+
+    const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,2 +10,2 @@ fn x()\n keep\n-old line\n+new line\ndiff --git a/b.md b/b.md\n--- a/b.md\n+++ b/b.md\n@@ -0,0 +1 @@\n+second file\n";
+
+    #[test]
+    fn diff_tab_shows_file_list_and_numbered_changes() {
+        let files = split_diff(DIFF);
+        assert_eq!(files.len(), 2);
+        assert_eq!((files[0].added, files[0].deleted), (1, 1));
+        assert_eq!(hunk_start("@@ -0,0 +1 @@"), Some((0, 1)));
+
+        let mut v = view(sample(false));
+        assert!(screen(&mut v, 100, 28).contains(tr("3 Ver diff", "3 View diff")));
+        v.on_key(KeyCode::Char('3'));
+        v.on_loaded(Loaded::Diff(
+            v.detail.as_ref().map_or(0, |d| d.diff_req),
+            Ok(DIFF.into()),
+        ));
+        for width in [100, 60] {
+            let s = screen(&mut v, width, 28);
+            for want in [
+                "src/a.rs",
+                "b.md",
+                "  11      -old line",
+                "       11 +new line",
+            ] {
+                assert!(s.contains(want), "missing {want:?} in\n{s}");
+            }
+            assert!(!s.contains("second file"));
+        }
+        v.on_key(KeyCode::Char('n'));
+        v.on_key(KeyCode::Char('n'));
+        assert!(screen(&mut v, 100, 28).contains("+second file"));
     }
 }
