@@ -64,6 +64,8 @@ pub(super) struct Entry {
     url: String,
     checks: Vec<Check>,
     review: String,
+    /// Its branch is checked out in one of the tab's folders.
+    current: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,7 +126,8 @@ pub(super) enum Op {
 }
 
 pub(super) enum Loaded {
-    List(u64, Result<Vec<Entry>, String>),
+    /// The PRs found, plus one message per repository that could not be read.
+    List(u64, Result<(Vec<Entry>, Vec<String>), String>),
     Pr(u64, Result<Box<Pr>, String>),
     Diff(u64, Result<String, String>),
     Done {
@@ -228,27 +231,63 @@ fn gh_json(dir: &Path, args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&gh(dir, args)?).map_err(|e| format!("gh json: {e}"))
 }
 
-/// Open PRs of every folder of the tab; folders of the same repository are listed once.
-fn list_blocking(dirs: &[PathBuf]) -> Result<Vec<Entry>, String> {
-    let mut out: Vec<Entry> = vec![];
-    let mut first_err = None;
+/// Open PRs of every repository in the tab's folders, including repositories nested in them
+/// (a workspace folder holding several projects).
+fn list_blocking(dirs: &[PathBuf]) -> Result<(Vec<Entry>, Vec<String>), String> {
+    let mut repos: Vec<(PathBuf, String)> = super::git::discover_repos(dirs)
+        .into_iter()
+        .map(|r| (r.path, r.name))
+        .collect();
+    if repos.is_empty() {
+        // Let `gh` explain what is wrong with the folder.
+        repos = dirs.iter().map(|d| (d.clone(), String::new())).collect();
+    }
+    let results: Vec<Result<Value, String>> = std::thread::scope(|scope| {
+        let calls: Vec<_> = repos
+            .iter()
+            .map(|(dir, _)| {
+                scope.spawn(move || {
+                    gh_json(dir, &["pr", "list", "--limit", "50", "--json", LIST_FIELDS])
+                })
+            })
+            .collect();
+        calls
+            .into_iter()
+            .map(|c| c.join().unwrap_or_else(|_| Err("gh".into())))
+            .collect()
+    });
+    let mut out = vec![];
+    let mut errors = vec![];
     let mut any_ok = false;
-    for dir in dirs {
-        match gh_json(dir, &["pr", "list", "--limit", "50", "--json", LIST_FIELDS]) {
+    for ((dir, name), res) in repos.iter().zip(results) {
+        match res {
             Ok(v) => {
                 any_ok = true;
-                for e in parse_list(dir, &v) {
-                    if !out.iter().any(|o| o.url == e.url) {
-                        out.push(e);
-                    }
-                }
+                let branch = gitbranch::current(&dir.to_string_lossy());
+                add_entries(&mut out, parse_list(dir, name, &v), branch.as_deref());
             }
-            Err(e) => first_err = first_err.or(Some(e)),
+            Err(e) if name.is_empty() => errors.push(e),
+            Err(e) => errors.push(format!("{name}: {}", e.replace('\n', " "))),
         }
     }
-    match first_err {
-        Some(e) if !any_ok => Err(e),
-        _ => Ok(out),
+    // PRs of checked-out branches go first.
+    out.sort_by_key(|e| !e.current);
+    match errors.first() {
+        Some(e) if !any_ok => Err(e.clone()),
+        _ => Ok((out, errors)),
+    }
+}
+
+/// Appends a repository's PRs. Clones and worktrees of one repository list the same PRs: each is
+/// kept once, pointing at the folder that has its branch checked out.
+fn add_entries(out: &mut Vec<Entry>, found: Vec<Entry>, branch: Option<&str>) {
+    for mut e in found {
+        e.current = branch == Some(e.branch.as_str());
+        match out.iter_mut().find(|o| o.url == e.url) {
+            Some(o) if e.current && !o.current => *o = e,
+            Some(_) => {}
+            None => out.push(e),
+        }
     }
 }
 
@@ -352,16 +391,12 @@ fn parse_check(v: &Value) -> Check {
     }
 }
 
-fn parse_list(dir: &Path, v: &Value) -> Vec<Entry> {
-    let repo = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+fn parse_list(dir: &Path, repo: &str, v: &Value) -> Vec<Entry> {
     array(v)
         .iter()
         .map(|p| Entry {
             dir: dir.to_path_buf(),
-            repo: repo.clone(),
+            repo: repo.to_string(),
             number: p["number"].as_u64().unwrap_or(0),
             title: one_line(&p["title"]),
             draft: p["isDraft"].as_bool() == Some(true),
@@ -374,6 +409,7 @@ fn parse_list(dir: &Path, v: &Value) -> Vec<Entry> {
                 .map(parse_check)
                 .collect(),
             review: one_line(&p["reviewDecision"]),
+            current: false,
         })
         .collect()
 }
@@ -537,9 +573,11 @@ struct Detail {
 pub(super) struct View {
     dirs: Vec<PathBuf>,
     list: Vec<Entry>,
+    /// Repositories the last listing could not read.
+    unread: Vec<String>,
     sel: usize,
     detail: Option<Detail>,
-    /// Open the PR of the checked-out branch once the first list arrives.
+    /// Open the PR of the checked-out branch once the first list arrives, if there is only one.
     auto_open: bool,
     req: u64,
     loading: bool,
@@ -563,6 +601,7 @@ impl View {
         let mut v = Self {
             dirs,
             list: vec![],
+            unread: vec![],
             sel: 0,
             detail: None,
             auto_open: true,
@@ -677,20 +716,21 @@ impl View {
             Loaded::List(req, res) if req == self.req && self.detail.is_none() => {
                 self.loading = false;
                 match res {
-                    Ok(list) => {
+                    Ok((list, unread)) => {
+                        self.unread = unread;
                         let url = self.list.get(self.sel).map(|e| e.url.clone());
                         self.list = list;
                         self.error = None;
                         self.sel = url
                             .and_then(|u| self.list.iter().position(|e| e.url == u))
                             .unwrap_or(0);
+                        let mut current = self.list.iter().enumerate().filter(|(_, e)| e.current);
+                        let only = match (current.next(), current.next()) {
+                            (Some((i, _)), None) => Some(i),
+                            _ => None,
+                        };
                         if std::mem::take(&mut self.auto_open)
-                            && let Some(dir) = self.dirs.first()
-                            && let Some(branch) = gitbranch::current(&dir.to_string_lossy())
-                            && let Some(i) = self
-                                .list
-                                .iter()
-                                .position(|e| e.dir == *dir && e.branch == branch)
+                            && let Some(i) = only
                         {
                             return self.open_entry(i);
                         }
@@ -980,6 +1020,20 @@ impl View {
             f.render_widget(Paragraph::new(lines), inner);
             return;
         }
+        // Say which repositories are missing from the list instead of dropping them silently.
+        let mut inner = inner;
+        if !self.unread.is_empty() {
+            let rows = (self.unread.len() as u16).min(3).min(inner.height / 2);
+            let [list, foot] =
+                Layout::vertical([Constraint::Min(0), Constraint::Length(rows)]).areas(inner);
+            let lines: Vec<Line> = self
+                .unread
+                .iter()
+                .map(|e| Line::styled(trunc(&format!("⚠ {e}"), w), fg(c_attention())))
+                .collect();
+            f.render_widget(Paragraph::new(lines), foot);
+            inner = list;
+        }
         if self.list.is_empty() {
             let msg = if self.loading {
                 tr("Cargando PRs…", "Loading pull requests…")
@@ -997,7 +1051,7 @@ impl View {
         self.page = per_page;
         self.total = self.list.len();
         let first = (self.sel + 1).saturating_sub(per_page);
-        let multi = self.dirs.len() > 1;
+        let multi = self.list.iter().any(|e| e.repo != self.list[0].repo);
         let now = now_unix_secs();
         for (row, (i, e)) in self
             .list
@@ -1041,8 +1095,13 @@ impl View {
             } else {
                 ""
             };
+            let here = if e.current {
+                tr("rama actual · ", "current branch · ")
+            } else {
+                ""
+            };
             let meta = format!(
-                "    {draft}{repo}{} · {} · {}{review}",
+                "    {here}{draft}{repo}{} · {} · {}{review}",
                 e.author,
                 e.branch,
                 format_age(&e.updated, now)
@@ -2004,5 +2063,41 @@ mod tests {
         v.on_key(KeyCode::Char('n'));
         v.on_key(KeyCode::Char('n'));
         assert!(screen(&mut v, 100, 28).contains("+second file"));
+    }
+
+    fn entries(repo: &str, prs: &[(u64, &str)]) -> Vec<Entry> {
+        let v: Vec<Value> = prs
+            .iter()
+            .map(|(n, branch)| {
+                json!({"number": n, "title": "t", "headRefName": branch,
+                       "url": format!("https://github.com/o/{n}/pull/{n}")})
+            })
+            .collect();
+        parse_list(Path::new(repo), repo, &Value::Array(v))
+    }
+
+    #[test]
+    fn several_repos_mark_current_branches_and_list_each_pr_once() {
+        let mut out = vec![];
+        add_entries(&mut out, entries("main", &[(1, "feat/a")]), Some("master"));
+        // A second worktree of the same repository has the branch checked out.
+        add_entries(&mut out, entries("wt", &[(1, "feat/a")]), Some("feat/a"));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].current && out[0].repo == "wt");
+
+        // Only one checked-out PR: open it. Two: let the user pick.
+        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")]);
+        add_entries(&mut out, entries("web", &[(2, "feat/b")]), Some("feat/b"));
+        v.on_loaded(Loaded::List(v.req, Ok((out.clone(), vec![]))));
+        assert!(v.detail.is_none());
+        let s = screen(&mut v, 90, 20);
+        assert!(s.contains("wt · ") && s.contains("web · "), "{s}");
+
+        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")]);
+        v.on_loaded(Loaded::List(
+            v.req,
+            Ok((out[..1].to_vec(), vec!["x: no".into()])),
+        ));
+        assert!(v.detail.is_some());
     }
 }
