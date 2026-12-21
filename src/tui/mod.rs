@@ -3416,6 +3416,20 @@ mod tests {
     }
 
     #[test]
+    fn c_in_multi_session_asks_for_project() {
+        let mut t = tab("a");
+        t.cwd = "/tmp".into();
+        t.extra_dirs = vec!["/var".into()];
+        let mut a = app(vec![t]);
+        a.on_key(key(KeyCode::Char('c')));
+        assert!(a.root_pick.is_some() && a.tabs[0].code.is_none());
+        a.on_key(key(KeyCode::Char('2')));
+        assert!(a.root_pick.is_none());
+        let root = a.tabs[0].code.as_ref().map(|c| c.root().to_path_buf());
+        assert_eq!(root, Some(PathBuf::from("/var")));
+    }
+
+    #[test]
     fn git_view_toggle_dash_switch_and_tab_sync() {
         let mut t1 = tab("a");
         t1.cwd = "/tmp/repo-a".into();
