@@ -188,6 +188,8 @@ struct Tab {
     config: Vec<ConfigOpt>,
     /// Auto-approve every permission request (mirrors the ACP `allow_all` option).
     allow_all: bool,
+    /// `allow_all` from the projects config; survives turning kamikaze mode off.
+    config_allow_all: bool,
     defs: Vec<AgentDef>,
     /// Mandatory models from the Copilot user settings (`subagents.agents.<name>.model`).
     assigned: HashMap<String, String>,
@@ -283,6 +285,7 @@ impl Tab {
             ctl,
             config: vec![],
             allow_all: false,
+            config_allow_all: false,
             defs,
             assigned,
             dash_sel: None,
@@ -364,7 +367,7 @@ impl Tab {
             Update::Usage { used, size } => self.ctx = Some((used, size)),
             Update::Config(opts) => {
                 if let Some(o) = opts.iter().find(|o| o.id == "allow_all") {
-                    self.allow_all = o.current == "on";
+                    self.allow_all = o.current == "on" || settings::kamikaze();
                 }
                 self.config = opts;
             }
@@ -708,7 +711,7 @@ impl App {
         };
         match m {
             Msg::Update(u) => t.on_update(u),
-            Msg::Perm(p) if t.allow_all => {
+            Msg::Perm(p) if t.allow_all || settings::kamikaze() => {
                 let title = p.params["toolCall"]["title"].as_str().unwrap_or("tool");
                 let note = tr_fmt!(
                     "↯ auto-aprobado (allow all): {title}",
@@ -1258,8 +1261,12 @@ impl App {
             return false;
         }
         if let Some(m) = &mut self.settings {
+            let was = settings::kamikaze();
             if m.on_key(code) {
                 self.settings = None;
+            }
+            if settings::kamikaze() != was {
+                self.apply_kamikaze();
             }
             return false;
         }
@@ -1460,7 +1467,7 @@ impl App {
                 KeyCode::Char('a') => {
                     t.answer(|p| acp::always_option(p).or(acp::approve_option(p)))
                 }
-                KeyCode::Char('A') => self.confirm = Some(Confirm::AllowAll),
+                KeyCode::Char('A') => self.request_allow_all(),
                 KeyCode::Char('!') => return self.jump_attention(),
                 _ => {}
             }
@@ -1754,8 +1761,15 @@ impl App {
             }
             KeyCode::Char('v') => self.open_git(),
             KeyCode::Char('P') => self.open_pr(),
+            KeyCode::Char('A') if settings::kamikaze() => t.push(Item::Note(
+                settings::tr(
+                    "↯ modo kamikaze: allow all está fijo; desactívalo en Ajustes (S)",
+                    "↯ kamikaze mode: allow all is locked on; turn it off in Settings (S)",
+                )
+                .into(),
+            )),
             KeyCode::Char('A') if t.allow_all => t.set_allow_all(false),
-            KeyCode::Char('A') => self.confirm = Some(Confirm::AllowAll),
+            KeyCode::Char('A') => self.request_allow_all(),
             KeyCode::Char('m') => self.open_selector(true),
             KeyCode::Char('e') => self.open_selector(false),
             KeyCode::Char('g') => self.open_multi_picker(false),
@@ -1820,6 +1834,23 @@ impl App {
         self.current = self.current.min(self.tabs.len() - 1);
     }
 
+    /// Asks before enabling allow all, unless kamikaze mode skips approvals.
+    fn request_allow_all(&mut self) {
+        if settings::kamikaze() {
+            self.tabs[self.current].set_allow_all(true);
+        } else {
+            self.confirm = Some(Confirm::AllowAll);
+        }
+    }
+
+    /// Applies a kamikaze mode change to the tabs that are already open.
+    fn apply_kamikaze(&mut self) {
+        let on = settings::kamikaze();
+        for t in &mut self.tabs {
+            t.set_allow_all(on || t.config_allow_all);
+        }
+    }
+
     /// Replaces the current tab with a fresh ACP process that reloads its session,
     /// so a changed MCP server list takes effect.
     fn restart_current(&mut self, fresh: bool) {
@@ -1842,7 +1873,9 @@ impl App {
             )
         };
         tab.group = group;
-        tab.push(Item::Note(note.into()));
+        if !settings::kamikaze() {
+            tab.push(Item::Note(note.into()));
+        }
         self.tabs[self.current] = tab;
     }
 
@@ -2525,6 +2558,7 @@ pub async fn run(
         }
         if p.allow_all {
             tab.allow_all = true;
+            tab.config_allow_all = true;
             tab.push(Item::Note(
                 settings::tr(
                     "↯ allow_all=true en la config: se aprobarán todos los permisos",
@@ -3029,6 +3063,48 @@ mod tests {
         };
         a.on_msg(0, Msg::Update(Update::Config(vec![off])));
         assert!(!a.tabs[0].allow_all);
+    }
+
+    #[test]
+    fn kamikaze_approves_everything_and_reverts_when_turned_off() {
+        let mut configured = tab("b");
+        configured.config_allow_all = true;
+        let mut a = app(vec![tab("a"), configured]);
+        let perm = || {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            let params = serde_json::json!({"options":[{"optionId":"ok","kind":"allow_once"}]});
+            (Perm { params, reply }, rx)
+        };
+        let (p, mut pending) = perm();
+        a.tabs[1].perm = Some(p);
+        // Turn it on from the settings menu (ninth row).
+        a.on_key(key(KeyCode::Char('S')));
+        for _ in 0..8 {
+            a.on_key(key(KeyCode::Down));
+        }
+        a.on_key(key(KeyCode::Enter));
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.tabs.iter().all(|t| t.allow_all));
+        assert_eq!(pending.try_recv().ok().flatten().as_deref(), Some("ok"));
+        // `A` cannot turn it off, and neither can the agent's config.
+        a.on_key(key(KeyCode::Char('A')));
+        let off = acp::ConfigOpt {
+            id: "allow_all".into(),
+            current: "off".into(),
+            options: vec![],
+        };
+        a.on_msg(0, Msg::Update(Update::Config(vec![off])));
+        assert!(a.tabs[0].allow_all && a.confirm.is_none());
+        let (p, mut rx) = perm();
+        a.on_msg(0, Msg::Perm(p));
+        assert_eq!(rx.try_recv().ok().flatten().as_deref(), Some("ok"));
+        // Off again: only the project with `allow_all` in its config keeps it.
+        a.on_key(key(KeyCode::Char('S')));
+        for _ in 0..8 {
+            a.on_key(key(KeyCode::Down));
+        }
+        a.on_key(key(KeyCode::Enter));
+        assert!(!a.tabs[0].allow_all && a.tabs[1].allow_all);
     }
 
     #[test]

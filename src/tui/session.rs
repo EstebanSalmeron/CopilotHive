@@ -252,5 +252,15 @@ pub(super) fn new_tab(
         prompts: prx,
         ctl: crx,
     });
+    if super::settings::kamikaze() {
+        tab.set_allow_all(true);
+        tab.push(super::Item::Note(
+            super::settings::tr(
+                "↯ modo kamikaze: los permisos del agente se aprueban solos",
+                "↯ kamikaze mode: agent permissions are approved without asking",
+            )
+            .into(),
+        ));
+    }
     tab
 }

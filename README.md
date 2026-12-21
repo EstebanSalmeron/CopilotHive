@@ -18,6 +18,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **SQL console (`D` / `/db`):** a Harlequin-style panel on the right: tables/views navigator (`/` fuzzy filter), multi-line SQL console, results table (horizontal scroll, `y` copies). Postgres and MySQL via the `psql`/`mysql` CLIs (Oracle not yet). Connections are per project (group sessions aggregate their members') in `~/.config/copilot-hive/databases.toml`, one per dev/test/prod with a green/yellow/red border; passwords go to the **macOS Keychain**. Each connection can start its own port-forward command (`d1`, `t3`, `salestool.sh`, …), stopped when you close the panel; prod asks before any write; `Ctrl+C` cancels. `/db [@conn] <question>` has the agent write the SQL from the schema and runs it if it is read-only.
 - **Real-time dashboard:** sidebar panel (`d`) and full view (`s`) showing running agents, projects ordered by their last real session (a prompt; just opening one doesn't count) with its age, agents ordered by recent activity, a spinner on running subagents, grouped completed history, spend bars, assigned vs. actual models, and tool call activity.
 - **Permissions & `/fleet`:** approve or deny requests (`y`/`n`/`a`), jump to the next blocked project with `!`, toggle *allow all* (`A`), or dispatch parallel subagents with `/fleet` (`f`).
+- **Kamikaze mode** (Settings `S`, off by default): skips agent permission approvals. All sessions run with *allow all* and enabling it needs no confirmation. The SQL console guards stay: prod writes still ask for `y`, and `/db` still waits for you to review SQL that modifies data. Saved as `kamikaze` in `~/.config/copilot-hive/settings.toml`. Use at your own risk.
 - **Usage & monthly budget:** live AI Credits (and USD estimate) per agent, per session, and month-to-date across all projects in the header.
 - **Reusable local prompts (`p` / `Ctrl+S`):** shared prompt library stored locally in `~/.config/copilot-hive/prompts.toml`.
 - **Models, subagents & MCP control:** switch model (`m`) and reasoning effort (`e`), pin required subagent models (`🔒`), enable/disable MCP servers per project (`M`), and resume past sessions (`H`).
@@ -110,7 +111,7 @@ If the file does not exist, Copilot Hive opens in the current working directory.
 | `m` / `e` | Change model / reasoning effort |
 | `/` | Fuzzy-jump to an open project, or reopen a folder with past sessions (`↺`) and resume one |
 | `H` / `o` | Session history / open folder in new tab |
-| `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent) / allow all |
+| `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent, kamikaze mode) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
 
 ### SQL console keys (`D` / `/db`)

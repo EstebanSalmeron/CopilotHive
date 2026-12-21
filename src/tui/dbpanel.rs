@@ -1528,6 +1528,14 @@ mod tests {
         assert!(p.confirm_sql.is_some());
         p.on_key(KeyCode::Char('n'), KeyModifiers::NONE);
         assert!(p.confirm_sql.is_none() && p.rx.is_none());
+        // Kamikaze mode does not lift the prod guard, for typed or agent-written SQL.
+        crate::tui::settings::set_kamikaze(true);
+        p.on_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(p.confirm_sql.is_some() && p.rx.is_none());
+        p.on_key(KeyCode::Char('n'), KeyModifiers::NONE);
+        p.suggest("delete from t");
+        assert!(p.rx.is_none());
+        crate::tui::settings::set_kamikaze(false);
     }
 
     #[test]
