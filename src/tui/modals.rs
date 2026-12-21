@@ -309,6 +309,13 @@ pub(super) fn draw_help(f: &mut Frame, area: Rect) {
             ),
         ),
         (
+            "P",
+            tr(
+                "pull requests (gh): checks, diff, t borrador/listo, m merge",
+                "pull requests (gh): checks, diff, t draft/ready, m merge",
+            ),
+        ),
+        (
             "D / /db",
             tr(
                 "abre/cierra la consola SQL (postgres/mysql)",

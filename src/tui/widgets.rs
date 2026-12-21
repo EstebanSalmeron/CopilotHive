@@ -153,6 +153,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     let (dash, help) = (app.dash, app.help);
     let modal_open = app.has_modal();
     let code_open = app.git.is_none()
+        && app.pr.is_none()
         && dash != Dash::Full
         && (app.tabs[app.current].code.is_some()
             || app.tabs[app.current].db.is_some()
@@ -208,6 +209,10 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         app.panes.clear();
         app.focus = Pane::Transcript;
         g.draw(f, body.union(input), tick);
+    } else if let Some(p) = &mut app.pr {
+        app.panes.clear();
+        app.focus = Pane::Transcript;
+        p.draw(f, body.union(input), tick);
     } else if dash == Dash::Full {
         app.panes.clear();
         app.focus = Pane::Transcript;
@@ -1776,6 +1781,8 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
         }
         h.push(("Tab", tr("proyecto", "project")));
         hints(&h)
+    } else if let Some(p) = &app.pr {
+        hints(&p.hints())
     } else if git_open {
         hints(&[
             ("↑↓/jk", tr("navegar", "navigate")),
@@ -1853,6 +1860,7 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("p", "prompts"),
             ("H", tr("historial", "history")),
             ("v", "git"),
+            ("P", "PRs"),
             ("m", tr("modelo", "model")),
             (
                 "A",

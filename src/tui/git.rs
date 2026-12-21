@@ -2151,7 +2151,7 @@ fn commit_status_color(s: &str) -> Color {
     }
 }
 
-fn style_diff_line(line: &str) -> Line<'static> {
+pub(super) fn style_diff_line(line: &str) -> Line<'static> {
     let st = if line.starts_with("+++")
         || line.starts_with("---")
         || line.starts_with("diff --git")
