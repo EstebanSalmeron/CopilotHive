@@ -16,6 +16,9 @@ group = "Core"
 allow_all = false
 # Modelo de la sesión al arrancar (id tal como lo lista Copilot).
 model = "claude-sonnet-4.5"
+# Nombre de base de datos opcional: se precarga en `db_name` al añadir una conexión DB
+# del proyecto (`db_user` se precarga con "mcp_readonly_user").
+db-name = "backend"
 
 # Modelos obligatorios de subagentes. Se escriben en ~/.copilot/settings.json
 # (subagents.agents.<nombre>, modelPolicy "required"): son GLOBALES del usuario,

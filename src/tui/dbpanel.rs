@@ -11,6 +11,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
@@ -42,6 +43,8 @@ struct Field {
 
 struct Form {
     projects: Vec<String>,
+    /// Project name -> `db-name` from the config, used to prefill `db_name`.
+    db_names: HashMap<String, String>,
     proj: usize,
     env: usize,
     kind: usize,
@@ -62,14 +65,15 @@ const F_FWD: usize = 8;
 const CHOICE_FIELDS: usize = 3;
 
 impl Form {
-    fn new(projects: &[String]) -> Form {
+    fn new(projects: &[String], db_names: &HashMap<String, String>) -> Form {
         let f = |label, value: &str, secret| Field {
             label,
             value: value.into(),
             secret,
         };
-        Form {
+        let mut form = Form {
             projects: projects.to_vec(),
+            db_names: db_names.clone(),
             proj: 0,
             env: 0,
             kind: 0,
@@ -86,11 +90,31 @@ impl Form {
             ],
             idx: 0,
             editing: None,
-        }
+        };
+        form.fields[F_DB].value = form.default_db(0).into();
+        form.fields[F_USER].value = db::DEFAULT_DB_USER.into();
+        form
     }
 
-    fn edit(projects: &[String], c: &Conn) -> Form {
-        let mut f = Form::new(projects);
+    fn default_db(&self, proj: usize) -> &str {
+        self.projects
+            .get(proj)
+            .and_then(|p| self.db_names.get(p))
+            .map_or("", String::as_str)
+    }
+
+    /// Switches project, replacing `db_name` only while it is empty or still the old default.
+    fn cycle_project(&mut self, next: usize) {
+        let old = self.default_db(self.proj).to_string();
+        let cur = self.fields[F_DB].value.trim();
+        if cur.is_empty() || cur == old {
+            self.fields[F_DB].value = self.default_db(next).into();
+        }
+        self.proj = next;
+    }
+
+    fn edit(projects: &[String], db_names: &HashMap<String, String>, c: &Conn) -> Form {
+        let mut f = Form::new(projects, db_names);
         f.proj = projects.iter().position(|p| *p == c.project).unwrap_or(0);
         f.env = Env::ALL.iter().position(|e| *e == c.env).unwrap_or(0);
         f.kind = Kind::ALL.iter().position(|k| *k == c.kind).unwrap_or(0);
@@ -140,6 +164,7 @@ impl Form {
 
 pub(super) struct Panel {
     projects: Vec<String>,
+    db_names: HashMap<String, String>,
     conns: Vec<Conn>,
     sel: usize,
     obj_sel: usize,
@@ -201,14 +226,15 @@ fn pad(s: &str, w: usize) -> String {
 
 impl Panel {
     /// `projects`: the tab's project, or every member project of a group session.
-    pub(super) fn open(projects: Vec<String>) -> Panel {
+    pub(super) fn open(projects: Vec<String>, db_names: HashMap<String, String>) -> Panel {
         let (conns, msg) = match db::load(&projects) {
             Ok(c) => (c, None),
             Err(e) => (vec![], Some((true, format!("{e:#}")))),
         };
         Panel {
-            form: conns.is_empty().then(|| Form::new(&projects)),
+            form: conns.is_empty().then(|| Form::new(&projects, &db_names)),
             projects,
+            db_names,
             conns,
             sel: 0,
             obj_sel: 0,
@@ -803,15 +829,20 @@ impl Panel {
             KeyCode::BackTab | KeyCode::Up => f.idx = (f.idx + f.fields.len() - 1) % f.fields.len(),
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if f.idx < CHOICE_FIELDS => {
                 let (cur, n) = match f.idx {
-                    F_PROJ => (&mut f.proj, f.projects.len()),
-                    F_ENV => (&mut f.env, Env::ALL.len()),
-                    _ => (&mut f.kind, Kind::ALL.len()),
+                    F_PROJ => (f.proj, f.projects.len()),
+                    F_ENV => (f.env, Env::ALL.len()),
+                    _ => (f.kind, Kind::ALL.len()),
                 };
-                *cur = if code == KeyCode::Left {
-                    (*cur + n - 1) % n
+                let next = if code == KeyCode::Left {
+                    (cur + n - 1) % n
                 } else {
-                    (*cur + 1) % n
+                    (cur + 1) % n
                 };
+                match f.idx {
+                    F_PROJ => f.cycle_project(next),
+                    F_ENV => f.env = next,
+                    _ => f.kind = next,
+                }
             }
             KeyCode::Enter if f.idx < last => f.idx += 1,
             KeyCode::Enter => match f.build() {
@@ -886,9 +917,13 @@ impl Panel {
                 }
             }
             KeyCode::Tab => self.focus = Focus::Console,
-            KeyCode::Char('a') => self.form = Some(Form::new(&self.projects)),
+            KeyCode::Char('a') => self.form = Some(Form::new(&self.projects, &self.db_names)),
             KeyCode::Char('e') if self.session.is_none() && !self.conns.is_empty() => {
-                self.form = Some(Form::edit(&self.projects, &self.conns[self.sel]));
+                self.form = Some(Form::edit(
+                    &self.projects,
+                    &self.db_names,
+                    &self.conns[self.sel],
+                ));
             }
             KeyCode::Char('x') => self.disconnect(),
             KeyCode::Char('r') => self.refresh(),
@@ -1377,8 +1412,23 @@ mod tests {
     }
 
     #[test]
+    fn form_prefills_db_name_and_user_from_project() {
+        let names = HashMap::from([("a".to_string(), "styles".to_string())]);
+        let mut f = Form::new(&["a".to_string(), "b".to_string()], &names);
+        assert_eq!(f.value(F_DB), "styles");
+        assert_eq!(f.value(F_USER), "mcp_readonly_user");
+        f.cycle_project(1);
+        assert_eq!(f.value(F_DB), "");
+        f.cycle_project(0);
+        f.fields[F_DB].value = "custom".into();
+        f.cycle_project(1);
+        assert_eq!(f.value(F_DB), "custom");
+    }
+
+    #[test]
     fn form_validates_and_builds_connection() {
-        let mut f = Form::new(&["p".to_string()]);
+        let mut f = Form::new(&["p".to_string()], &HashMap::new());
+        f.fields[F_USER].value.clear();
         assert!(f.build().is_err());
         f.fields[F_DB].value = "styles".into();
         f.fields[F_USER].value = "app".into();
@@ -1406,14 +1456,14 @@ mod tests {
             port: 6000,
             forward: "d1".into(),
         };
-        let f = Form::edit(&["a".to_string(), "p".to_string()], &old);
+        let f = Form::edit(&["a".to_string(), "p".to_string()], &HashMap::new(), &old);
         let (c, pw) = f.build().unwrap();
         assert_eq!((c, pw.as_str()), (old, ""));
     }
 
     #[test]
     fn empty_panel_opens_form_and_walks_fields() {
-        let mut p = Panel::open(vec!["proj-without-connections".into()]);
+        let mut p = Panel::open(vec!["proj-without-connections".into()], HashMap::new());
         assert!(p.form.is_some());
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Right, KeyModifiers::NONE);
@@ -1431,7 +1481,7 @@ mod tests {
 
     #[test]
     fn paste_fills_the_focused_form_field() {
-        let mut p = Panel::open(vec!["proj-without-connections".into()]);
+        let mut p = Panel::open(vec!["proj-without-connections".into()], HashMap::new());
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
@@ -1444,7 +1494,7 @@ mod tests {
 
     #[test]
     fn resolves_connection_by_name_and_env() {
-        let mut p = Panel::open(vec!["x".into()]);
+        let mut p = Panel::open(vec!["x".into()], HashMap::new());
         p.form = None;
         let c = |n: &str, env| Conn {
             project: "x".into(),
@@ -1474,7 +1524,7 @@ mod tests {
 
     #[test]
     fn slash_filters_objects_fuzzily() {
-        let mut p = Panel::open(vec!["x".into()]);
+        let mut p = Panel::open(vec!["x".into()], HashMap::new());
         p.form = None;
         let obj = |n: &str| Obj {
             schema: "public".into(),
@@ -1505,7 +1555,7 @@ mod tests {
 
     #[test]
     fn prod_write_needs_confirmation() {
-        let mut p = Panel::open(vec!["x".into()]);
+        let mut p = Panel::open(vec!["x".into()], HashMap::new());
         p.form = None;
         p.session = Some(Session {
             conn: Conn {
@@ -1540,7 +1590,7 @@ mod tests {
 
     #[test]
     fn ctrl_l_clears_console() {
-        let mut p = Panel::open(vec!["x".into()]);
+        let mut p = Panel::open(vec!["x".into()], HashMap::new());
         p.form = None;
         p.focus = Focus::Console;
         type_in(&mut p, "select 1");

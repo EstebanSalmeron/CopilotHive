@@ -1,5 +1,5 @@
 //! Project list from a TOML file: `[[projects]]` with `name`, `path` and optional
-//! `group`, `allow_all`, `model` and `[projects.agent_models]` (see docs/config.example.toml).
+//! `group`, `allow_all`, `model`, `db-name` and `[projects.agent_models]` (see docs/config.example.toml).
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -19,6 +19,9 @@ pub struct Project {
     /// Mandatory subagent models, written to the Copilot user settings at startup.
     #[serde(default)]
     pub agent_models: BTreeMap<String, String>,
+    /// Database name prefilled when adding a DB connection for this project.
+    #[serde(rename = "db-name", alias = "db_name")]
+    pub db_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +67,7 @@ pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
         allow_all: false,
         model: None,
         agent_models: BTreeMap::new(),
+        db_name: None,
     });
     Ok(projects.len() - 1)
 }
@@ -94,6 +98,14 @@ mod tests {
         assert_eq!(p[0].agent_models["explore"], "h");
         let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"").unwrap();
         assert!(!p[0].allow_all && p[0].model.is_none() && p[0].agent_models.is_empty());
+    }
+
+    #[test]
+    fn parses_optional_db_name() {
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-name=\"styles\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\ndb_name=\"orders\"\n[[projects]]\nname=\"c\"\npath=\"/z\"").unwrap();
+        assert_eq!(p[0].db_name.as_deref(), Some("styles"));
+        assert_eq!(p[1].db_name.as_deref(), Some("orders"));
+        assert!(p[2].db_name.is_none());
     }
 
     #[test]

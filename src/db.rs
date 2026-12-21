@@ -54,6 +54,9 @@ impl Kind {
     }
 }
 
+/// Default `db_user` offered when adding a connection.
+pub const DEFAULT_DB_USER: &str = "mcp_readonly_user";
+
 /// One database in one environment. The password lives in the macOS Keychain, never here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Conn {
