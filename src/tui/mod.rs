@@ -26,6 +26,7 @@ mod multi;
 mod open;
 mod pr;
 mod prompts;
+mod rootpick;
 mod session;
 mod settings;
 mod splash;
@@ -586,6 +587,7 @@ pub struct App {
     multi: Option<multi::Picker>,
     jump: Option<jump::Jump>,
     finder: Option<finder::Finder>,
+    root_pick: Option<rootpick::RootPicker>,
     /// Tab that was current when the (empty) custom group was selected; see `custom_empty`.
     empty_view: Option<usize>,
     /// Number of sessions in sessions.toml, shown on the custom group chip.
@@ -821,6 +823,7 @@ impl App {
             || self.multi.is_some()
             || self.jump.is_some()
             || self.finder.is_some()
+            || self.root_pick.is_some()
             || self.prompts.is_some()
             || self.tabs[self.current].needs_attention()
     }
@@ -1146,6 +1149,7 @@ impl App {
             || self.history.is_some()
             || self.jump.is_some()
             || self.finder.is_some()
+            || self.root_pick.is_some()
             || self.multi.is_some()
             || self.custom_empty()
         {
@@ -1277,6 +1281,17 @@ impl App {
                 mcp::Action::Apply => {
                     self.mcp = None;
                     self.restart_current(false);
+                }
+            }
+            return false;
+        }
+        if let Some(rp) = &mut self.root_pick {
+            match rp.on_key(code) {
+                rootpick::Action::None => {}
+                rootpick::Action::Close => self.root_pick = None,
+                rootpick::Action::Pick(root) => {
+                    self.root_pick = None;
+                    self.open_code(root);
                 }
             }
             return false;
@@ -1739,14 +1754,11 @@ impl App {
                 if t.code.is_some() {
                     t.code = None;
                     self.focus = Pane::Transcript;
+                } else if t.extra_dirs.is_empty() {
+                    let root = PathBuf::from(&t.cwd);
+                    self.open_code(root);
                 } else {
-                    t.db = None;
-                    t.close_k8s();
-                    t.code = Some(code::Browser::open(std::path::PathBuf::from(&t.cwd)));
-                    self.focus = Pane::Code;
-                    if self.dash == Dash::Full {
-                        self.dash = Dash::Side;
-                    }
+                    self.root_pick = Some(rootpick::RootPicker::new(Self::tab_dirs(t)));
                 }
             }
             KeyCode::Char('s') => {
@@ -1949,6 +1961,18 @@ impl App {
             .chain(&t.extra_dirs)
             .map(PathBuf::from)
             .collect()
+    }
+
+    /// Opens the code browser of the current tab at `root`.
+    fn open_code(&mut self, root: PathBuf) {
+        let t = &mut self.tabs[self.current];
+        t.db = None;
+        t.close_k8s();
+        t.code = Some(code::Browser::open(root));
+        self.focus = Pane::Code;
+        if self.dash == Dash::Full {
+            self.dash = Dash::Side;
+        }
     }
 
     fn open_finder(&mut self) {
@@ -2639,6 +2663,7 @@ pub async fn run(
         multi: None,
         jump: None,
         finder: None,
+        root_pick: None,
         empty_view: None,
         prompts: None,
         k8s_forwards: k8s::Forwards::default(),
@@ -2809,6 +2834,7 @@ mod tests {
             multi: None,
             jump: None,
             finder: None,
+            root_pick: None,
             empty_view: None,
             prompts: None,
             k8s_forwards: k8s::Forwards::default(),
