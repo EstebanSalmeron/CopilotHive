@@ -1472,12 +1472,10 @@ impl App {
                 .iter()
                 .position(|d| Some(d) == cur.as_ref())
                 .unwrap_or(0);
-            let step = if code == KeyCode::Tab {
-                1
-            } else {
-                dirs.len() - 1
-            };
-            self.open_code(dirs[(at + step) % dirs.len()].clone());
+            if code == KeyCode::BackTab {
+                return false;
+            }
+            self.open_code(dirs[(at + 1) % dirs.len()].clone());
             return false;
         }
         match code {
@@ -3452,9 +3450,10 @@ mod tests {
             Some(d2.as_path())
         );
         a.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_eq!(a.current, 0);
         assert_eq!(
             a.tabs[0].code.as_ref().map(|c| c.root()),
-            Some(d1.as_path())
+            Some(d2.as_path())
         );
     }
 
