@@ -16,12 +16,17 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **Read-only code browser (`c`) & file finder (`Ctrl+P`):** a viewer in place of the sidebar (70% of the width, soft-wrapped; `w` toggles wrap) to browse the project's files. Identifiers with a known definition are underlined; click one to jump to it (click again to cycle through several, `Backspace`/right-click to go back). `Ctrl+P` fuzzy-finds a file across all folders of the session and opens it there. Definitions are indexed with text heuristics (no LSP).
 - **Pull requests (`P`):** a GitHub-style view in the terminal, built on the [GitHub CLI](https://cli.github.com) (`gh auth login` first). It opens the current branch's PR (or lists the open ones, from every repository in the tab's folders, so workspaces and multi-project sessions work) with description and reviews, checks with live progress, files and diff, and a merge box: `t` toggles draft / ready for review, `m` merges with a method the repository allows. Both ask for confirmation, and a merge only goes through if the head is still the commit you were looking at.
 - **SQL console (`D` / `/db`):** a Harlequin-style panel on the right: tables/views navigator (`/` fuzzy filter), multi-line SQL console, results table (horizontal scroll, `y` copies). Postgres and MySQL via the `psql`/`mysql` CLIs (Oracle not yet). Connections are per project (group sessions aggregate their members') in `~/.config/copilot-hive/databases.toml`, one per dev/test/prod with a green/yellow/red border; passwords go to the **macOS Keychain**. Each connection can start its own port-forward command (`d1`, `t3`, `salestool.sh`, …), stopped when you close the panel; prod asks before any write; `Ctrl+C` cancels. `/db [@conn] <question>` has the agent write the SQL from the schema and runs it if it is read-only.
+- **Git view (`v`):** commit graph, changed files and diffs for the project; `b` inside it switches or creates branches (fuzzy picker, local or remote).
+- **Kubernetes viewer (`K`):** right-hand panel with contexts/namespaces, Pods, Services, streaming logs and port-forwards. It uses an isolated `kubectl --context` and never modifies `~/.kube/config`.
 - **Real-time dashboard:** sidebar panel (`d`) and full view (`s`) showing running agents, projects ordered by their last real session (a prompt; just opening one doesn't count) with its age, agents ordered by recent activity, a spinner on running subagents, grouped completed history, spend bars, assigned vs. actual models, and tool call activity.
 - **Permissions & `/fleet`:** approve or deny requests (`y`/`n`/`a`), jump to the next blocked project with `!`, toggle *allow all* (`A`), or dispatch parallel subagents with `/fleet` (`f`).
 - **Kamikaze mode** (Settings `S`, off by default): skips agent permission approvals. All sessions run with *allow all* and enabling it needs no confirmation. The SQL console guards stay: prod writes still ask for `y`, and `/db` still waits for you to review SQL that modifies data. Saved as `kamikaze` in `~/.config/copilot-hive/settings.toml`. Use at your own risk.
 - **Usage & monthly budget:** live AI Credits (and USD estimate) per agent, per session, and month-to-date across all projects in the header.
 - **Reusable local prompts (`p` / `Ctrl+S`):** shared prompt library stored locally in `~/.config/copilot-hive/prompts.toml`.
 - **Models, subagents & MCP control:** switch model (`m`) and reasoning effort (`e`), pin required subagent models (`🔒`), enable/disable MCP servers per project (`M`), and resume past sessions (`H`).
+- **Terminal tab status icon:** the window title is prefixed with an aggregate status over all tabs (❓ pending permission/question, 🧠 an agent working, 💤 idle), useful in terminals like Ghostty.
+- **Sounds & intro:** an animated startup screen and notification sounds (agent done, permission/question, PR merged). Both can be turned off in Settings (`S`: *Sound*, *Skip intro*); start with `--no-sound` to mute a single run.
+- **Interactive tutorial (`t`):** an 8-page animated tour of the main features; it never opens by itself.
 - **Mouse, themes & i18n:** independent pane focus and scrolling (`]`/`[` or mouse click/wheel), dark/light theme, and English/Spanish UI (`S`).
 
 ![Full subagents dashboard](docs/assets/dashboard-full.svg)
@@ -62,6 +67,8 @@ Or run directly without installing:
 ```bash
 cargo run --release -- tui
 ```
+
+`copilot-hive tui` accepts `--config FILE`, `--here` (open the current directory as an extra tab; without a config, only that one) and `--no-sound`. Other subcommands: `copilot-hive update`, `copilot-hive mcp` and `copilot-hive spike` (the original ACP spike).
 
 ### Project configuration
 
@@ -115,6 +122,9 @@ Register it once in `~/.copilot/mcp-config.json` (the binary must be a release t
 | `Enter` / `i` | Compose prompt (`Alt+Enter` / `Ctrl+J` newline, `Ctrl+S` save prompt, `Ctrl+V` paste image on macOS) |
 | `f` | Open prompt prefilled with `/fleet ` |
 | `p` | Local saved prompts |
+| `K` | Kubernetes viewer (contexts, Pods, Services, logs, port-forwards) |
+| `t` | Interactive tutorial |
+| `U` | Update to the latest release (when the bottom bar shows it) |
 | `d` / `s` | Toggle sidebar dashboard / full subagents view |
 | `c` | Read-only code browser (click a symbol → definition, `Backspace` back, `w` wrap, `Esc` close file) |
 | `Ctrl+P` | Fuzzy-find a file in the session's projects and open it in the code browser |
@@ -126,7 +136,7 @@ Register it once in `~/.copilot/mcp-config.json` (the binary must be a release t
 | `m` / `e` | Change model / reasoning effort |
 | `/` | Fuzzy-jump to an open project, or reopen a folder with past sessions (`↺`) and resume one |
 | `H` / `o` | Session history / open folder in new tab |
-| `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent, kamikaze mode) / allow all |
+| `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent, sound, skip intro, kamikaze mode) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
 
 ### SQL console keys (`D` / `/db`)
@@ -151,7 +161,8 @@ Full keybinding reference in [`docs/tui-keys.md`](docs/tui-keys.md).
 
 - `src/acp/`: minimal JSON-RPC over NDJSON client for `copilot --acp --stdio`.
 - `src/events.rs` & `src/history.rs`: incremental `events.jsonl` reader for subagent trees, session history, and monthly usage.
-- `src/tui/`: `ratatui` interface (tabs, markdown, dashboard, code browser, modals, local prompts, MCP, and settings).
+- `src/db.rs`, `src/secrets.rs` & `src/mcp_server.rs`: DB clients, Keychain credentials and the read-only database MCP.
+- `src/tui/`: `ratatui` interface (tabs, markdown, dashboard, code browser, git, pull requests, SQL console, Kubernetes viewer, modals, local prompts, MCP, settings, and the startup splash/tutorial).
 
 Local checks:
 
