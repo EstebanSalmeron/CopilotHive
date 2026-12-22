@@ -1466,16 +1466,9 @@ impl App {
             && !t.extra_dirs.is_empty()
             && t.code.is_some()
         {
-            let dirs = Self::tab_dirs(t);
-            let cur = t.code.as_ref().map(|c| c.root().to_path_buf());
-            let at = dirs
-                .iter()
-                .position(|d| Some(d) == cur.as_ref())
-                .unwrap_or(0);
-            if code == KeyCode::BackTab {
-                return false;
+            if code == KeyCode::Tab {
+                self.root_pick = Some(rootpick::RootPicker::new(Self::tab_dirs(t)));
             }
-            self.open_code(dirs[(at + 1) % dirs.len()].clone());
             return false;
         }
         match code {
@@ -3436,25 +3429,17 @@ mod tests {
     }
 
     #[test]
-    fn tab_in_code_cycles_session_projects_not_tabs() {
+    fn tab_in_code_opens_project_picker_not_tab_switch() {
         let (d1, d2) = (std::env::temp_dir(), std::env::current_dir().unwrap());
         let mut t = tab("a");
         t.cwd = d1.to_string_lossy().into();
         t.extra_dirs = vec![d2.to_string_lossy().into()];
         let mut a = app(vec![t, tab("b")]);
-        a.open_code(d1.clone());
-        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(a.current, 0);
-        assert_eq!(
-            a.tabs[0].code.as_ref().map(|c| c.root()),
-            Some(d2.as_path())
-        );
+        a.open_code(d1);
         a.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
-        assert_eq!(a.current, 0);
-        assert_eq!(
-            a.tabs[0].code.as_ref().map(|c| c.root()),
-            Some(d2.as_path())
-        );
+        assert!(a.root_pick.is_none() && a.current == 0);
+        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(a.root_pick.is_some() && a.current == 0);
     }
 
     #[test]
