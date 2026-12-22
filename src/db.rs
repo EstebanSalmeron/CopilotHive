@@ -54,6 +54,9 @@ impl Kind {
     }
 }
 
+/// Default `db_user` offered when adding a connection.
+pub const DEFAULT_DB_USER: &str = "mcp_readonly_user";
+
 /// One database in one environment. The password lives in the macOS Keychain, never here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Conn {
@@ -161,7 +164,7 @@ pub fn remove(conn: &Conn) -> Result<()> {
     write_store(&p, &s)
 }
 
-fn keychain_set(account: &str, password: &str) -> Result<()> {
+pub fn keychain_set(account: &str, password: &str) -> Result<()> {
     if cfg!(test) {
         return Ok(());
     }
@@ -401,7 +404,7 @@ fn program(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-fn command(c: &Conn, password: &str, sql: &str) -> Command {
+fn command(c: &Conn, password: &str, sql: &str, read_only: bool) -> Command {
     let port = c.port.to_string();
     match c.kind {
         Kind::Postgres => {
@@ -418,6 +421,9 @@ fn command(c: &Conn, password: &str, sql: &str) -> Command {
                 ])
                 .env("PGPASSWORD", password)
                 .env("PGCONNECT_TIMEOUT", "10");
+            if read_only {
+                cmd.env("PGOPTIONS", "-c default_transaction_read_only=on");
+            }
             cmd
         }
         Kind::Mysql => {
@@ -431,15 +437,11 @@ fn command(c: &Conn, password: &str, sql: &str) -> Command {
                 "-u",
                 &c.db_user,
             ])
-            .args([
-                "-D",
-                &c.db_name,
-                "--batch",
-                "--connect-timeout=10",
-                "-e",
-                sql,
-            ])
-            .env("MYSQL_PWD", password);
+            .args(["-D", &c.db_name, "--batch", "--connect-timeout=10"]);
+            if read_only {
+                cmd.arg("--init-command=SET SESSION TRANSACTION READ ONLY");
+            }
+            cmd.args(["-e", sql]).env("MYSQL_PWD", password);
             cmd
         }
     }
@@ -469,7 +471,22 @@ pub fn cancel(running: &Running) {
 }
 
 pub fn run(c: &Conn, password: &str, sql: &str, running: &Running) -> Result<Table> {
-    let mut child = command(c, password, sql)
+    run_with(c, password, sql, running, false)
+}
+
+/// Like `run`, but the server session itself is read-only (a second guard besides the DB user's grants).
+pub fn run_read_only(c: &Conn, password: &str, sql: &str, running: &Running) -> Result<Table> {
+    run_with(c, password, sql, running, true)
+}
+
+fn run_with(
+    c: &Conn,
+    password: &str,
+    sql: &str,
+    running: &Running,
+    read_only: bool,
+) -> Result<Table> {
+    let mut child = command(c, password, sql, read_only)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

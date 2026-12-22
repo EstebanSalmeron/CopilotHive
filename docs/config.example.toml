@@ -16,6 +16,19 @@ group = "Core"
 allow_all = false
 # Modelo de la sesión al arrancar (id tal como lo lista Copilot).
 model = "claude-sonnet-4.5"
+# Nombre de base de datos opcional: se precarga en `db_name` al añadir una conexión DB
+# (por defecto, el nombre del proyecto).
+# del proyecto (`db_user` se precarga con "mcp_readonly_user").
+db-name = "backend"
+# Credenciales (opcionales, para `copilot-hive mcp`). `{env}` se expande a dev/test/prod.
+# `secret-command` es un comando de shell que imprime un objeto JSON (plano, o dentro de `data` /
+# `data.data`) con las claves `db-user-key` y `db-password-key`; puede ser cualquier gestor de
+# secretos. La primera vez se ejecuta y las dos claves se guardan en el llavero de macOS; después
+# solo se vuelve a ejecutar si la BD rechaza la contraseña. Las tres claves también valen a nivel
+# superior del fichero (antes del primer [[projects]]) como valor por defecto de todos los proyectos.
+db-user-key = "db-{env}-user"
+db-password-key = "db-{env}-password"
+secret-command = "my-secret-cli get -format=json path/to/{env}-secret"
 
 # Modelos obligatorios de subagentes. Se escriben en ~/.copilot/settings.json
 # (subagents.agents.<nombre>, modelPolicy "required"): son GLOBALES del usuario,

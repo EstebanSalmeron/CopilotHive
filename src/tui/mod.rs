@@ -560,6 +560,9 @@ struct Selector {
 }
 
 pub struct App {
+    /// Project name -> configured `db-name`, prefilled in the DB connection form.
+    db_names: HashMap<String, String>,
+    db_keys: HashMap<String, crate::secrets::Keys>,
     /// Newer release tag found at startup (`U` installs it).
     new_version: Option<String>,
     updating: bool,
@@ -2073,7 +2076,11 @@ impl App {
         t.code = None;
         t.close_k8s();
         t.typing = false;
-        t.db = Some(dbpanel::Panel::open(projects));
+        t.db = Some(dbpanel::Panel::open(
+            projects,
+            self.db_names.clone(),
+            self.db_keys.clone(),
+        ));
         self.focus = Pane::Db;
     }
 
@@ -2637,7 +2644,17 @@ pub async fn run(
             }
         });
     }
+    let db_names = projects
+        .iter()
+        .filter_map(|p| Some((p.name.clone(), p.db_name.clone()?)))
+        .collect();
+    let db_keys = projects
+        .iter()
+        .filter_map(|p| Some((p.name.clone(), crate::secrets::Keys::of(p)?)))
+        .collect();
     let mut app = App {
+        db_names,
+        db_keys,
         new_version: None,
         updating: false,
         saved_n: multi::load().len(),
@@ -2809,6 +2826,8 @@ mod tests {
     pub(super) fn app(mut tabs: Vec<Tab>) -> App {
         tabs.iter_mut().enumerate().for_each(|(i, t)| t.id = i);
         App {
+            db_names: HashMap::new(),
+            db_keys: HashMap::new(),
             saved_n: 0,
             new_version: None,
             updating: false,

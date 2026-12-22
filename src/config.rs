@@ -1,5 +1,5 @@
 //! Project list from a TOML file: `[[projects]]` with `name`, `path` and optional
-//! `group`, `allow_all`, `model` and `[projects.agent_models]` (see docs/config.example.toml).
+//! `group`, `allow_all`, `model`, `db-name` and `[projects.agent_models]` (see docs/config.example.toml).
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -19,6 +19,19 @@ pub struct Project {
     /// Mandatory subagent models, written to the Copilot user settings at startup.
     #[serde(default)]
     pub agent_models: BTreeMap<String, String>,
+    /// Database name prefilled when adding a DB connection for this project.
+    #[serde(rename = "db-name", alias = "db_name")]
+    pub db_name: Option<String>,
+    /// Key holding the DB user in the `secret-command` output; `{env}` expands to dev/test/prod.
+    #[serde(rename = "db-user-key")]
+    pub db_user_key: Option<String>,
+    /// Key holding the DB password in the `secret-command` output; same `{env}` placeholder.
+    #[serde(rename = "db-password-key")]
+    pub db_password_key: Option<String>,
+    /// Shell command printing a JSON object with those keys (`{env}` allowed), run on first use
+    /// and when the database rejects the stored credentials.
+    #[serde(rename = "secret-command")]
+    pub secret_command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +39,13 @@ struct Config {
     /// Start only the focused tab's session; the others start when first shown (default false).
     #[serde(default)]
     lazy_start: bool,
+    /// Defaults for every project that does not set its own (see `Project`).
+    #[serde(rename = "db-user-key")]
+    db_user_key: Option<String>,
+    #[serde(rename = "db-password-key")]
+    db_password_key: Option<String>,
+    #[serde(rename = "secret-command")]
+    secret_command: Option<String>,
     projects: Vec<Project>,
 }
 
@@ -39,7 +59,16 @@ pub fn parse(text: &str) -> Result<(Vec<Project>, bool)> {
     if c.projects.is_empty() {
         bail!("config has no projects");
     }
-    Ok((c.projects, c.lazy_start))
+    let mut projects = c.projects;
+    for p in &mut projects {
+        p.db_user_key = p.db_user_key.take().or_else(|| c.db_user_key.clone());
+        p.db_password_key = p
+            .db_password_key
+            .take()
+            .or_else(|| c.db_password_key.clone());
+        p.secret_command = p.secret_command.take().or_else(|| c.secret_command.clone());
+    }
+    Ok((projects, c.lazy_start))
 }
 
 /// Adds the current directory as a project unless a configured one already points to it.
@@ -64,6 +93,10 @@ pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
         allow_all: false,
         model: None,
         agent_models: BTreeMap::new(),
+        db_name: None,
+        db_user_key: None,
+        db_password_key: None,
+        secret_command: None,
     });
     Ok(projects.len() - 1)
 }
@@ -94,6 +127,30 @@ mod tests {
         assert_eq!(p[0].agent_models["explore"], "h");
         let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"").unwrap();
         assert!(!p[0].allow_all && p[0].model.is_none() && p[0].agent_models.is_empty());
+    }
+
+    #[test]
+    fn parses_optional_db_name() {
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-name=\"styles\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\ndb_name=\"orders\"\n[[projects]]\nname=\"c\"\npath=\"/z\"").unwrap();
+        assert_eq!(p[0].db_name.as_deref(), Some("styles"));
+        assert_eq!(p[1].db_name.as_deref(), Some("orders"));
+        assert!(p[2].db_name.is_none());
+    }
+
+    #[test]
+    fn parses_secret_settings() {
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nsecret-command=\"get {env}\"").unwrap();
+        assert_eq!(p[0].db_user_key.as_deref(), Some("u-{env}"));
+        assert_eq!(p[0].secret_command.as_deref(), Some("get {env}"));
+    }
+
+    #[test]
+    fn top_level_secret_settings_are_defaults_for_projects() {
+        let (p, _) = parse("db-user-key=\"u-{env}\"\nsecret-command=\"s\"\n[[projects]]\nname=\"a\"\npath=\"/x\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\ndb-user-key=\"own\"").unwrap();
+        assert_eq!(p[0].db_user_key.as_deref(), Some("u-{env}"));
+        assert_eq!(p[1].db_user_key.as_deref(), Some("own"));
+        assert!(p[0].secret_command.is_some() && p[1].secret_command.is_some());
+        assert!(p[0].db_password_key.is_none());
     }
 
     #[test]

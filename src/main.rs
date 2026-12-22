@@ -4,6 +4,8 @@ mod config;
 mod db;
 mod events;
 mod history;
+mod mcp_server;
+mod secrets;
 mod tui;
 mod update;
 
@@ -17,7 +19,7 @@ one lists the files in the top-level directory, the other lists the files under 
 Then summarize both results in one line.";
 
 const TIMEOUT: Duration = Duration::from_secs(300);
-const USAGE: &str = "usage: copilot-hive tui [--config FILE] [--here] [--no-sound]\n       copilot-hive update\n       copilot-hive spike [--cwd DIR] [--out FILE] [PROMPT]";
+const USAGE: &str = "usage: copilot-hive tui [--config FILE] [--here] [--no-sound]\n       copilot-hive update\n       copilot-hive mcp [--config FILE]\n       copilot-hive spike [--cwd DIR] [--out FILE] [PROMPT]";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -64,6 +66,20 @@ async fn main() -> Result<()> {
                 println!("already up to date");
             }
             Ok(())
+        }
+        Some("mcp") => {
+            let mut path = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--config" => path = Some(args.next().context(USAGE)?.into()),
+                    _ => bail!(USAGE),
+                }
+            }
+            let path = match path {
+                Some(p) => p,
+                None => config::default_path()?,
+            };
+            mcp_server::serve(config::load(&path)?.0)
         }
         Some("spike") => spike(args).await,
         _ => bail!(USAGE),
