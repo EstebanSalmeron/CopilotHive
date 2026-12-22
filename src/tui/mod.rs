@@ -1313,8 +1313,17 @@ impl App {
                 rootpick::Action::None => {}
                 rootpick::Action::Close => self.root_pick = None,
                 rootpick::Action::Pick(root) => {
+                    let pr = rp.is_pr();
                     self.root_pick = None;
-                    self.open_code(root);
+                    if pr {
+                        self.open_pr(Some(root));
+                    } else {
+                        self.open_code(root);
+                    }
+                }
+                rootpick::Action::All => {
+                    self.root_pick = None;
+                    self.open_pr(None);
                 }
             }
             return false;
@@ -1491,6 +1500,15 @@ impl App {
             }
             return false;
         }
+        if code == KeyCode::Tab
+            && let Some(p) = &self.pr
+            && p.in_list()
+            && !p.asking()
+            && p.dirs().len() > 1
+        {
+            self.root_pick = Some(rootpick::RootPicker::for_prs(p.dirs().to_vec()));
+            return false;
+        }
         match code {
             KeyCode::Tab | KeyCode::BackTab
                 if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
@@ -1602,7 +1620,12 @@ impl App {
                     return false;
                 }
                 KeyCode::Char('P') => {
-                    self.open_pr();
+                    let t = &self.tabs[self.current];
+                    if t.extra_dirs.is_empty() {
+                        self.open_pr(None);
+                    } else {
+                        self.root_pick = Some(rootpick::RootPicker::for_prs(Self::tab_dirs(t)));
+                    }
                     return false;
                 }
                 KeyCode::Char('s') => {
@@ -1806,7 +1829,10 @@ impl App {
                 }
             }
             KeyCode::Char('v') => self.open_git(),
-            KeyCode::Char('P') => self.open_pr(),
+            KeyCode::Char('P') if !t.extra_dirs.is_empty() => {
+                self.root_pick = Some(rootpick::RootPicker::for_prs(Self::tab_dirs(t)));
+            }
+            KeyCode::Char('P') => self.open_pr(None),
             KeyCode::Char('A') if settings::kamikaze() => t.push(Item::Note(
                 settings::tr(
                     "↯ modo kamikaze: allow all está fijo; desactívalo en Ajustes (S)",
@@ -2176,12 +2202,14 @@ impl App {
     }
 
     /// Opens the pull request view for the current tab's folder(s).
-    fn open_pr(&mut self) {
+    fn open_pr(&mut self, only: Option<PathBuf>) {
         if self.dash == Dash::Full {
             self.dash = Dash::Side;
         }
         self.focus = Pane::Transcript;
-        let (view, act) = pr::View::open(Self::tab_dirs(&self.tabs[self.current]));
+        let dirs = Self::tab_dirs(&self.tabs[self.current]);
+        let scope = only.map_or_else(|| dirs.clone(), |d| vec![d]);
+        let (view, act) = pr::View::open(dirs, scope);
         self.git = None;
         self.pr = Some(view);
         self.handle_pr_action(act);
@@ -2201,7 +2229,7 @@ impl App {
             .as_ref()
             .is_some_and(|p| p.dirs() != Self::tab_dirs(cur).as_slice())
         {
-            self.open_pr();
+            self.open_pr(None);
         }
     }
 
@@ -3492,6 +3520,26 @@ mod tests {
         assert_eq!(a.focus, Pane::Code);
         assert!(a.tabs[0].code.is_some());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn p_in_multi_session_asks_for_project_or_all() {
+        let mut t = tab("a");
+        t.cwd = "/tmp".into();
+        t.extra_dirs = vec!["/var".into()];
+        let mut a = app(vec![t]);
+        a.on_key(key(KeyCode::Char('P')));
+        assert!(a.root_pick.is_some() && a.pr.is_none());
+        a.on_key(key(KeyCode::Char('3')));
+        assert!(a.root_pick.is_none());
+        assert_eq!(
+            a.pr.as_ref().map(|p| p.scope().to_vec()),
+            Some(vec![PathBuf::from("/var")])
+        );
+        a.on_key(key(KeyCode::Tab));
+        assert!(a.root_pick.is_some());
+        a.on_key(key(KeyCode::Char('1')));
+        assert_eq!(a.pr.as_ref().map(|p| p.scope().len()), Some(2));
     }
 
     #[test]
