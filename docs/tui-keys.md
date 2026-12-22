@@ -70,3 +70,4 @@
 - **Vista de subagentes** (`s`): todos los subagentes (custom + built-in + observados) con estado, modelo asignado vs usado (ámbar si difieren), ejecuciones, tool calls y tokens acumulados por tipo de agente.
 - Cambios hechos desde la UI no se vuelven a escribir en el TOML. Ejemplo de config: `docs/config.example.toml`.
 - **AI Credits**: se suman `copilotUsage.totalNanoAiu` de cada `session.usage_record` de `events.jsonl` (1e9 nano-AIU = 1 AI credit = 0,01 USD, según la doc de facturación de GitHub). Se muestran en la barra de info (sesión), en el sidebar y la vista de subagentes (por agente / tipo) y en el total. El USD es una estimación a tarifa de lista: no incluye créditos incluidos en tu plan ni descuentos.
+- **Icono en la pestaña del terminal** (Ghostty, etc.): el título de la ventana lleva un prefijo de estado agregado de todas las pestañas de hive: ❓ hay un permiso/pregunta pendiente, 🧠 algún agente trabajando, 💤 todo en reposo.

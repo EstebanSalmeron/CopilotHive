@@ -820,6 +820,20 @@ impl App {
                 .any(|t| t.needs_attention() || t.working() || matches!(t.life, Life::Starting))
     }
 
+    /// Terminal title with a status icon aggregated over all tabs, so the host terminal's
+    /// tab (e.g. Ghostty) shows whether this hive needs attention, is working, or is idle.
+    fn window_title(&self) -> String {
+        let icon = if self.tabs.iter().any(Tab::needs_attention) {
+            "❓"
+        } else if self.tabs.iter().any(Tab::working) {
+            "🧠"
+        } else {
+            "💤"
+        };
+        let name = self.tabs.get(self.current).map_or("hive", |t| &t.name);
+        format!("{icon} {name}")
+    }
+
     fn has_modal(&self) -> bool {
         self.help
             || self.tour.is_some()
@@ -2761,10 +2775,9 @@ async fn event_loop(
             start_tab(t, &app.tx);
             dirty = true;
         }
-        if let Some(t) = app.tabs.get(app.current)
-            && t.name != title
-        {
-            title.clone_from(&t.name);
+        let new_title = app.window_title();
+        if new_title != title {
+            title = new_title;
             execute!(std::io::stdout(), SetTitle(&title))?;
         }
         while let Ok((i, m)) = rx.try_recv() {
@@ -3095,6 +3108,20 @@ mod tests {
             a.on_key(key(KeyCode::Enter));
             assert_eq!(a.tabs[0].editor.text, draft);
         }
+    }
+
+    #[test]
+    fn window_title_icon_reflects_aggregate_state() {
+        let mut a = app(vec![tab("a"), tab("b")]);
+        assert_eq!(a.window_title(), "💤 a");
+        a.tabs[1].busy = true;
+        assert_eq!(a.window_title(), "🧠 a");
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.tabs[1].perm = Some(Perm {
+            params: serde_json::json!({}),
+            reply,
+        });
+        assert_eq!(a.window_title(), "❓ a");
     }
 
     #[test]
