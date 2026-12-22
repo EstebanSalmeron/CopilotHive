@@ -1271,7 +1271,8 @@ pub(super) enum Sfx {
 }
 
 impl Sfx {
-    pub(super) const ALL: [Sfx; 3] = [Sfx::Done, Sfx::Question, Sfx::Merged];
+    #[cfg(test)]
+    const ALL: [Sfx; 3] = [Sfx::Done, Sfx::Question, Sfx::Merged];
 
     fn notes(self) -> &'static [(f64, usize)] {
         const SR: usize = 22_050;
@@ -1341,14 +1342,7 @@ fn spawn_player(path: &std::path::Path, mac_vol: &str) -> Option<Child> {
 
 /// Plays a cue in the background, only if Sound is on.
 pub(super) fn play_sfx(sfx: Sfx) {
-    if super::settings::sound() {
-        play_sfx_forced(sfx);
-    }
-}
-
-/// Plays a cue regardless of the Sound setting (used by the settings sound test).
-pub(super) fn play_sfx_forced(sfx: Sfx) {
-    if cfg!(test) {
+    if cfg!(test) || !super::settings::sound() {
         return;
     }
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -242,9 +242,6 @@ impl Menu {
     pub(super) fn on_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Esc | KeyCode::Char('q' | 'S') => return true,
-            KeyCode::Char(c @ '1'..='3') => {
-                super::splash::play_sfx_forced(super::splash::Sfx::ALL[c as usize - '1' as usize]);
-            }
             KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(ROWS - 1),
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
@@ -360,13 +357,6 @@ impl Menu {
                 bold(c_error()),
             ));
         }
-        lines.push(Line::styled(
-            tr(
-                "Probar: 1 fin · 2 pregunta · 3 PR fusionado",
-                "Test: 1 done · 2 question · 3 PR merged",
-            ),
-            fg(c_dim()),
-        ));
         lines.push(Line::styled(
             tr(
                 "↑↓ elegir · Enter/←→ cambiar · Esc cerrar",
