@@ -88,6 +88,14 @@ group = "Core"
 
 If the file does not exist, Copilot Hive opens in the current working directory. See [`docs/config.example.toml`](docs/config.example.toml) for a template.
 
+### Database MCP (`copilot-hive mcp`)
+
+A local MCP server over stdio that gives an agent **read-only** access to the databases configured in the DB panel (`databases.toml`). Tools: `list_connections`, `list_tables`, `describe_table`, `run_query`. Register it in your MCP config as `command = "copilot-hive"`, `args = ["mcp"]`; the project defaults to the one whose folder is the current directory.
+
+- Resolves the connection from the project (`env` defaults to `dev`; the project's `db-name` breaks ties).
+- Safety: one read-only statement per call, the DB session itself is read-only, 30 s timeout, row cap; prod is allowed (read-only).
+- Credentials: Keychain. With `db-user-key`, `db-password-key` and `vault-secret` set on the project, the first use reads those two keys from Vault through the `vault` CLI (your own `vault login`) and stores them in the Keychain; Vault is only queried again if the database rejects the login. Secrets are never printed or logged.
+
 ## Quick keybindings
 
 | Key | Action |

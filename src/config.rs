@@ -22,6 +22,31 @@ pub struct Project {
     /// Database name prefilled when adding a DB connection for this project.
     #[serde(rename = "db-name", alias = "db_name")]
     pub db_name: Option<String>,
+    /// Vault key holding the DB user; `{env}` expands to dev/test/prod (e.g. `ai-postgres-{env}-instance-3-user`).
+    #[serde(rename = "db-user-key")]
+    pub db_user_key: Option<String>,
+    /// Vault key holding the DB password; same `{env}` placeholder.
+    #[serde(rename = "db-password-key")]
+    pub db_password_key: Option<String>,
+    /// Vault KV secret (UI URL) with those keys: one URL (`{env}` allowed) or a table per env.
+    #[serde(rename = "vault-secret")]
+    pub vault_secret: Option<VaultSecret>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+pub enum VaultSecret {
+    One(String),
+    PerEnv(BTreeMap<String, String>),
+}
+
+impl VaultSecret {
+    pub fn url_for(&self, env: &str) -> Option<String> {
+        match self {
+            VaultSecret::One(u) => Some(u.replace("{env}", env)),
+            VaultSecret::PerEnv(m) => m.get(env).cloned(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -68,6 +93,9 @@ pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
         model: None,
         agent_models: BTreeMap::new(),
         db_name: None,
+        db_user_key: None,
+        db_password_key: None,
+        vault_secret: None,
     });
     Ok(projects.len() - 1)
 }
@@ -106,6 +134,17 @@ mod tests {
         assert_eq!(p[0].db_name.as_deref(), Some("styles"));
         assert_eq!(p[1].db_name.as_deref(), Some("orders"));
         assert!(p[2].db_name.is_none());
+    }
+
+    #[test]
+    fn parses_vault_settings() {
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nvault-secret=\"https://v/ui/vault/secrets/M/kv/a%2F{env}/details\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\n[projects.vault-secret]\ndev=\"d\"\ntest=\"t\"").unwrap();
+        assert_eq!(p[0].db_user_key.as_deref(), Some("u-{env}"));
+        let one = p[0].vault_secret.as_ref().unwrap();
+        assert!(one.url_for("test").unwrap().contains("a%2Ftest"));
+        let per = p[1].vault_secret.as_ref().unwrap();
+        assert_eq!(per.url_for("dev").as_deref(), Some("d"));
+        assert!(per.url_for("prod").is_none());
     }
 
     #[test]
