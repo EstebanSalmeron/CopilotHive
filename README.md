@@ -17,7 +17,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **Pull requests (`P`):** a GitHub-style view in the terminal, built on the [GitHub CLI](https://cli.github.com) (`gh auth login` first). It opens the current branch's PR (or lists the open ones, from every repository in the tab's folders, so workspaces and multi-project sessions work) with description and reviews, checks with live progress, files and diff, and a merge box: `t` toggles draft / ready for review, `m` merges with a method the repository allows. Both ask for confirmation, and a merge only goes through if the head is still the commit you were looking at.
 - **SQL console (`D` / `/db`):** a Harlequin-style panel on the right: tables/views navigator (`/` fuzzy filter), multi-line SQL console, results table (horizontal scroll, `y` copies). Postgres and MySQL via the `psql`/`mysql` CLIs (Oracle not yet). Connections are per project (group sessions aggregate their members') in `~/.config/copilot-hive/databases.toml`, one per dev/test/prod with a green/yellow/red border; passwords go to the **macOS Keychain**. Each connection can start its own port-forward command (`d1`, `t3`, `salestool.sh`, …), stopped when you close the panel; prod asks before any write; `Ctrl+C` cancels. `/db [@conn] <question>` has the agent write the SQL from the schema and runs it if it is read-only.
 - **Git view (`v`):** commit graph, changed files and diffs for the project; `b` inside it switches or creates branches (fuzzy picker, local or remote).
-- **Kubernetes viewer (`K`):** right-hand panel with contexts/namespaces, Pods, Services, streaming logs and port-forwards. It uses an isolated `kubectl --context` and never modifies `~/.kube/config`.
+- **Kubernetes viewer (`K`):** right-hand panel with contexts/namespaces, Pods, Services, streaming logs and port-forwards. It requires `kubectl` on your `PATH`, uses an isolated `kubectl --context` and never modifies `~/.kube/config`.
 - **Real-time dashboard:** sidebar panel (`d`) and full view (`s`) showing running agents, projects ordered by their last real session (a prompt; just opening one doesn't count) with its age, agents ordered by recent activity, a spinner on running subagents, grouped completed history, spend bars, assigned vs. actual models, and tool call activity.
 - **Permissions & `/fleet`:** approve or deny requests (`y`/`n`/`a`), jump to the next blocked project with `!`, toggle *allow all* (`A`), or dispatch parallel subagents with `/fleet` (`f`).
 - **Kamikaze mode** (Settings `S`, off by default): skips agent permission approvals. All sessions run with *allow all* and enabling it needs no confirmation. The SQL console guards stay: prod writes still ask for `y`, and `/db` still waits for you to review SQL that modifies data. Saved as `kamikaze` in `~/.config/copilot-hive/settings.toml`. Use at your own risk.
@@ -25,7 +25,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **Reusable local prompts (`p` / `Ctrl+S`):** shared prompt library stored locally in `~/.config/copilot-hive/prompts.toml`.
 - **Models, subagents & MCP control:** switch model (`m`) and reasoning effort (`e`), pin required subagent models (`🔒`), enable/disable MCP servers per project (`M`), and resume past sessions (`H`).
 - **Terminal tab status icon:** the window title is prefixed with an aggregate status over all tabs (❓ pending permission/question, 🧠 an agent working, 💤 idle), useful in terminals like Ghostty.
-- **Sounds & intro:** an animated startup screen and notification sounds (agent done, permission/question, PR merged). Both can be turned off in Settings (`S`: *Sound*, *Skip intro*); start with `--no-sound` to mute a single run.
+- **Sounds & intro:** an animated startup screen and notification sounds (agent done, permission/question, PR merged). Both can be turned off in Settings (`S`: *Sound*, *Skip intro*); start with `--no-sound` to mute a single run. Sounds work on macOS (`afplay`) and Linux (`paplay` or `aplay`) only.
 - **Interactive tutorial (`t`):** an 8-page animated tour of the main features; it never opens by itself.
 - **Mouse, themes & i18n:** independent pane focus and scrolling (`]`/`[` or mouse click/wheel), dark/light theme, and English/Spanish UI (`S`).
 
@@ -93,6 +93,31 @@ path = "/path/to/customer-service"
 group = "Core"
 ```
 
+Other optional settings (see [`docs/config.example.toml`](docs/config.example.toml) for a commented template):
+
+```toml
+# Top level, before the first [[projects]]
+lazy_start = false                # only start the focused tab's session; others start when first shown
+# db-user-key / db-password-key / secret-command may also be set here as defaults for every project
+
+[[projects]]
+name = "backend"
+path = "/path/to/backend"
+allow_all = false                 # start with all permissions approved (dangerous; default false)
+model = "claude-sonnet-4.5"       # session model at startup
+db-name = "backend"               # prefilled when adding a DB connection (`db_name` also works)
+db-user-key = "db-{env}-user"     # keys read from the secret-command output; {env} = dev/test/prod
+db-password-key = "db-{env}-password"
+secret-command = "my-secret-cli get -format=json path/to/{env}-secret"
+
+[projects.agent_models]           # required subagent models
+explore = "claude-haiku-4.5"
+```
+
+- `lazy_start` is also a Settings (`S`) option; the saved setting takes precedence over the file.
+- `agent_models` is written to `~/.copilot/settings.json`, so it applies to your whole user, not just this project. If two projects disagree, the last one wins.
+- `secret-command` is a shell command that prints a JSON object containing the `db-user-key` and `db-password-key` entries. It runs on first use and again only if the database rejects the stored credentials; the values are kept in the macOS Keychain.
+
 If the file does not exist, Copilot Hive opens in the current working directory. See [`docs/config.example.toml`](docs/config.example.toml) for a template.
 
 ### Database MCP (`copilot-hive mcp`)
@@ -123,7 +148,7 @@ Register it once in `~/.copilot/mcp-config.json` (the binary must be a release t
 | `f` | Open prompt prefilled with `/fleet ` |
 | `p` | Local saved prompts |
 | `K` | Kubernetes viewer (contexts, Pods, Services, logs, port-forwards) |
-| `t` | Interactive tutorial |
+| `t` | Interactive tutorial (in the pull request view, `t` toggles draft / ready instead) |
 | `U` | Update to the latest release (when the bottom bar shows it) |
 | `d` / `s` | Toggle sidebar dashboard / full subagents view |
 | `c` | Read-only code browser (click a symbol → definition, `Backspace` back, `w` wrap, `Esc` close file) |

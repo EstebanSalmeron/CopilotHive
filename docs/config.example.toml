@@ -17,8 +17,7 @@ allow_all = false
 # Modelo de la sesión al arrancar (id tal como lo lista Copilot).
 model = "claude-sonnet-4.5"
 # Nombre de base de datos opcional: se precarga en `db_name` al añadir una conexión DB
-# (por defecto, el nombre del proyecto).
-# del proyecto (`db_user` se precarga con "mcp_readonly_user").
+# (por defecto, el nombre del proyecto). `db_user` se precarga con "mcp_readonly_user".
 db-name = "backend"
 # Credenciales (opcionales, para `copilot-hive mcp`). `{env}` se expande a dev/test/prod.
 # `secret-command` es un comando de shell que imprime un objeto JSON (plano, o dentro de `data` /
