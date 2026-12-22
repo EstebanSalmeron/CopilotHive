@@ -26,7 +26,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **Models, subagents & MCP control:** switch model (`m`) and reasoning effort (`e`), pin required subagent models (`🔒`), enable/disable MCP servers per project (`M`), and resume past sessions (`H`).
 - **Terminal tab status icon:** the window title is prefixed with an aggregate status over all tabs (❓ pending permission/question, 🧠 an agent working, 💤 idle), useful in terminals like Ghostty.
 - **Sounds & intro:** an animated startup screen and notification sounds (agent done, permission/question, PR merged). Both can be turned off in Settings (`S`: *Sound*, *Skip intro*); start with `--no-sound` to mute a single run. Sounds work on macOS (`afplay`) and Linux (`paplay` or `aplay`) only.
-- **Interactive tutorial (`t`):** an 8-page animated tour of the main features; it never opens by itself.
+- **Interactive tutorial (`t`):** a 10-page animated tour of the main features; it never opens by itself.
 - **Mouse, themes & i18n:** independent pane focus and scrolling (`]`/`[` or mouse click/wheel), dark/light theme, and English/Spanish UI (`S`).
 
 ![Full subagents dashboard](docs/assets/dashboard-full.svg)
