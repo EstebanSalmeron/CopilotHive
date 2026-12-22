@@ -1453,6 +1453,17 @@ fn op_done(op: &Op) -> Option<&'static str> {
     }
 }
 
+pub(super) fn is_merged(ev: &Loaded) -> bool {
+    matches!(
+        ev,
+        Loaded::Done {
+            op: Op::Merge(..),
+            res: Ok(()),
+            ..
+        }
+    )
+}
+
 /// Transcript note for a finished draft/merge action, so the result is kept even if the view closed.
 pub(super) fn done_note(ev: &Loaded) -> Option<String> {
     let Loaded::Done {

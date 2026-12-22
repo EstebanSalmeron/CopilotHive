@@ -698,6 +698,9 @@ impl App {
             return;
         }
         if let Msg::Pr(ev) = m {
+            if pr::is_merged(&ev) {
+                splash::play_sfx(splash::Sfx::Merged);
+            }
             if let Some(note) = pr::done_note(&ev)
                 && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
             {
@@ -729,11 +732,11 @@ impl App {
             }
             Msg::Perm(p) => {
                 t.perm = Some(p);
-                splash::play_notify();
+                splash::play_sfx(splash::Sfx::Question);
             }
             Msg::Elicit(e) => {
                 t.elicit = Some(elicit::Prompt::new(e));
-                splash::play_notify();
+                splash::play_sfx(splash::Sfx::Question);
             }
             Msg::Lines(ls) => {
                 ls.iter().for_each(|l| t.tree.apply(l));
@@ -768,6 +771,9 @@ impl App {
                 t.busy = false;
                 t.perm = None;
                 t.elicit = None;
+                if reason != "cancelled" {
+                    splash::play_sfx(splash::Sfx::Done);
+                }
                 if reason == "cancelled" {
                     t.push(Item::Note(
                         settings::tr("turno cancelado", "turn cancelled").into(),

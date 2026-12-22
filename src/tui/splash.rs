@@ -1262,13 +1262,42 @@ fn synth_keygen_wav() -> Vec<u8> {
     encode_wav(&samples, SR)
 }
 
-/// Short, gentle two-note chime (C6 -> E6, ~220 ms) for agent attention notifications.
-fn synth_notify_wav() -> Vec<u8> {
+/// Cues played on agent/PR events (only audible when Sound is on in the settings).
+#[derive(Clone, Copy)]
+pub(super) enum Sfx {
+    Done,
+    Question,
+    Merged,
+}
+
+impl Sfx {
+    pub(super) const ALL: [Sfx; 3] = [Sfx::Done, Sfx::Question, Sfx::Merged];
+
+    fn notes(self) -> &'static [(f64, usize)] {
+        const SR: usize = 22_050;
+        match self {
+            // C6 -> E6
+            Sfx::Done => &[(1046.5, SR / 11), (1318.5, SR / 8)],
+            // G5 -> D6, rising like a question
+            Sfx::Question => &[(784.0, SR / 9), (1174.7, SR / 5)],
+            // C5 E5 G5 C6 E6 arpeggio, held last note
+            Sfx::Merged => &[
+                (523.3, SR / 9),
+                (659.3, SR / 9),
+                (784.0, SR / 9),
+                (1046.5, SR / 9),
+                (1318.5, SR / 2),
+            ],
+        }
+    }
+}
+
+fn synth_sfx_wav(sfx: Sfx) -> Vec<u8> {
     const SR: usize = 22_050;
-    const NOTES: &[(f64, usize)] = &[(1046.5, SR / 11), (1318.5, SR / 8)];
-    let total: usize = NOTES.iter().map(|(_, n)| *n).sum();
+    let notes = sfx.notes();
+    let total: usize = notes.iter().map(|(_, n)| *n).sum();
     let mut samples = Vec::with_capacity(total);
-    for &(hz, len) in NOTES {
+    for &(hz, len) in notes {
         for i in 0..len {
             let t = i as f64 / len as f64;
             let attack = (i as f64 / (SR as f64 * 0.008)).min(1.0);
@@ -1310,9 +1339,16 @@ fn spawn_player(path: &std::path::Path, mac_vol: &str) -> Option<Child> {
     }
 }
 
-/// Plays a subtle notification sound in the background when an agent needs user attention.
-pub(super) fn play_notify() {
-    if cfg!(test) || !super::settings::sound() {
+/// Plays a cue in the background, only if Sound is on.
+pub(super) fn play_sfx(sfx: Sfx) {
+    if super::settings::sound() {
+        play_sfx_forced(sfx);
+    }
+}
+
+/// Plays a cue regardless of the Sound setting (used by the settings sound test).
+pub(super) fn play_sfx_forced(sfx: Sfx) {
+    if cfg!(test) {
         return;
     }
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1322,7 +1358,7 @@ pub(super) fn play_notify() {
         std::process::id()
     ));
     std::thread::spawn(move || {
-        if std::fs::write(&path, synth_notify_wav()).is_ok()
+        if std::fs::write(&path, synth_sfx_wav(sfx)).is_ok()
             && let Some(mut child) = spawn_player(&path, "0.35")
         {
             let _ = child.wait();
@@ -1503,16 +1539,18 @@ mod tests {
     }
 
     #[test]
-    fn notify_wav_is_short_and_audible() {
-        let wav = synth_notify_wav();
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert!(wav.len() > 44 && wav.len() < 44 + 22_050 * 2);
-        let peak = wav[44..]
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
-            .max()
-            .unwrap_or(0);
-        assert!(peak > 2_000, "expected audible chime, got peak {peak}");
+    fn sfx_wavs_are_short_and_audible() {
+        for sfx in Sfx::ALL {
+            let wav = synth_sfx_wav(sfx);
+            assert_eq!(&wav[0..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            assert!(wav.len() > 44 && wav.len() < 44 + 22_050 * 2);
+            let peak = wav[44..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            assert!(peak > 2_000, "expected audible chime, got peak {peak}");
+        }
     }
 }
