@@ -571,7 +571,10 @@ struct Detail {
 }
 
 pub(super) struct View {
+    /// Every folder of the tab.
     dirs: Vec<PathBuf>,
+    /// Folders whose PRs are listed.
+    scope: Vec<PathBuf>,
     list: Vec<Entry>,
     /// Repositories the last listing could not read.
     unread: Vec<String>,
@@ -597,9 +600,10 @@ pub(super) struct View {
 }
 
 impl View {
-    pub(super) fn open(dirs: Vec<PathBuf>) -> (Self, Action) {
+    pub(super) fn open(dirs: Vec<PathBuf>, scope: Vec<PathBuf>) -> (Self, Action) {
         let mut v = Self {
             dirs,
+            scope,
             list: vec![],
             unread: vec![],
             sel: 0,
@@ -625,6 +629,16 @@ impl View {
 
     pub(super) fn dirs(&self) -> &[PathBuf] {
         &self.dirs
+    }
+
+    #[cfg(test)]
+    pub(super) fn scope(&self) -> &[PathBuf] {
+        &self.scope
+    }
+
+    /// True on the list (not a PR), where `Tab` asks for another project.
+    pub(super) fn in_list(&self) -> bool {
+        self.detail.is_none()
     }
 
     pub(super) fn loading(&self) -> bool {
@@ -654,7 +668,7 @@ impl View {
             },
             None => Action::List {
                 req: self.req,
-                dirs: self.dirs.clone(),
+                dirs: self.scope.clone(),
             },
         }
     }
@@ -1008,6 +1022,15 @@ impl View {
 
     fn draw_list(&mut self, f: &mut Frame, area: Rect, tick: u64) {
         let mut title = vec![Span::styled(" Pull requests ", bold(c_accent()))];
+        if self.scope != self.dirs
+            && let [one] = self.scope.as_slice()
+        {
+            let name = one.file_name().map_or_else(
+                || one.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            title.push(Span::styled(format!("· {name} "), fg(c_attention())));
+        }
         if self.loading {
             title.push(Span::styled(format!("{} ", spinner(tick)), fg(c_running())));
         }
@@ -1930,7 +1953,7 @@ mod tests {
     const URL: &str = "https://github.com/o/r/pull/7";
 
     fn view(pr: Pr) -> View {
-        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")]);
+        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")], vec![PathBuf::from("/tmp")]);
         v.detail = Some(Detail {
             dir: PathBuf::from("/tmp"),
             url: URL.into(),
@@ -2097,14 +2120,14 @@ mod tests {
         assert!(out[0].current && out[0].repo == "wt");
 
         // Only one checked-out PR: open it. Two: let the user pick.
-        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")]);
+        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")], vec![PathBuf::from("/tmp")]);
         add_entries(&mut out, entries("web", &[(2, "feat/b")]), Some("feat/b"));
         v.on_loaded(Loaded::List(v.req, Ok((out.clone(), vec![]))));
         assert!(v.detail.is_none());
         let s = screen(&mut v, 90, 20);
         assert!(s.contains("wt · ") && s.contains("web · "), "{s}");
 
-        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")]);
+        let (mut v, _) = View::open(vec![PathBuf::from("/tmp")], vec![PathBuf::from("/tmp")]);
         v.on_loaded(Loaded::List(
             v.req,
             Ok((out[..1].to_vec(), vec!["x: no".into()])),
