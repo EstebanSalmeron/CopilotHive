@@ -81,8 +81,8 @@ Add an optional `group` to organise many projects. Groups are ordered by first a
 
 ```toml
 [[projects]]
-name = "bestone-bi4-sales-core-customerservice"
-path = "/path/to/customerservice"
+name = "customer-service"
+path = "/path/to/customer-service"
 group = "Core"
 ```
 
