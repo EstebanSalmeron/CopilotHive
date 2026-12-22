@@ -95,7 +95,7 @@ A local MCP server over stdio that gives an agent **read-only** access to the da
 - Resolves the connection from the project (`env` defaults to `dev`; the project's `db-name`, or the project name if unset, breaks ties).
 - No dangling connections: every tool call opens its own client process and port-forward tunnel and closes both as soon as the query is done.
 - Safety: one read-only statement per call, the DB session itself is read-only, 30 s timeout, row cap; prod is allowed (read-only).
-- Credentials: Keychain. With `db-user-key`, `db-password-key` and `vault-secret` set (top-level as defaults for every project, or per project), the first use reads those two keys from Vault through the `vault` CLI (your own `vault login`) and stores them in the Keychain; Vault is only queried again if the database rejects the login. Secrets are never printed or logged.
+- Credentials: Keychain. With `db-user-key`, `db-password-key` and `secret-command` set (top-level as defaults for every project, or per project; `{env}` expands to dev/test/prod), the first use runs the command through `sh -c`. It must print a JSON object on stdout (flat, or nested under `data`/`data.data`), and the two keys are read from it and stored in the Keychain. The command is only run again if the database rejects the login. Secrets are never printed or logged.
 
 Register it once in `~/.copilot/mcp-config.json` (the binary must be a release that includes `mcp`):
 

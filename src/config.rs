@@ -22,31 +22,16 @@ pub struct Project {
     /// Database name prefilled when adding a DB connection for this project.
     #[serde(rename = "db-name", alias = "db_name")]
     pub db_name: Option<String>,
-    /// Vault key holding the DB user; `{env}` expands to dev/test/prod (e.g. `ai-postgres-{env}-instance-3-user`).
+    /// Key holding the DB user in the `secret-command` output; `{env}` expands to dev/test/prod.
     #[serde(rename = "db-user-key")]
     pub db_user_key: Option<String>,
-    /// Vault key holding the DB password; same `{env}` placeholder.
+    /// Key holding the DB password in the `secret-command` output; same `{env}` placeholder.
     #[serde(rename = "db-password-key")]
     pub db_password_key: Option<String>,
-    /// Vault KV secret (UI URL) with those keys: one URL (`{env}` allowed) or a table per env.
-    #[serde(rename = "vault-secret")]
-    pub vault_secret: Option<VaultSecret>,
-}
-
-#[derive(Deserialize, Clone)]
-#[serde(untagged)]
-pub enum VaultSecret {
-    One(String),
-    PerEnv(BTreeMap<String, String>),
-}
-
-impl VaultSecret {
-    pub fn url_for(&self, env: &str) -> Option<String> {
-        match self {
-            VaultSecret::One(u) => Some(u.replace("{env}", env)),
-            VaultSecret::PerEnv(m) => m.get(env).cloned(),
-        }
-    }
+    /// Shell command printing a JSON object with those keys (`{env}` allowed), run on first use
+    /// and when the database rejects the stored credentials.
+    #[serde(rename = "secret-command")]
+    pub secret_command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -59,8 +44,8 @@ struct Config {
     db_user_key: Option<String>,
     #[serde(rename = "db-password-key")]
     db_password_key: Option<String>,
-    #[serde(rename = "vault-secret")]
-    vault_secret: Option<VaultSecret>,
+    #[serde(rename = "secret-command")]
+    secret_command: Option<String>,
     projects: Vec<Project>,
 }
 
@@ -81,7 +66,7 @@ pub fn parse(text: &str) -> Result<(Vec<Project>, bool)> {
             .db_password_key
             .take()
             .or_else(|| c.db_password_key.clone());
-        p.vault_secret = p.vault_secret.take().or_else(|| c.vault_secret.clone());
+        p.secret_command = p.secret_command.take().or_else(|| c.secret_command.clone());
     }
     Ok((projects, c.lazy_start))
 }
@@ -111,7 +96,7 @@ pub fn add_cwd(projects: &mut Vec<Project>) -> Result<usize> {
         db_name: None,
         db_user_key: None,
         db_password_key: None,
-        vault_secret: None,
+        secret_command: None,
     });
     Ok(projects.len() - 1)
 }
@@ -153,22 +138,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_vault_settings() {
-        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nvault-secret=\"https://v/ui/vault/secrets/M/kv/a%2F{env}/details\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\n[projects.vault-secret]\ndev=\"d\"\ntest=\"t\"").unwrap();
+    fn parses_secret_settings() {
+        let (p, _) = parse("[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nsecret-command=\"get {env}\"").unwrap();
         assert_eq!(p[0].db_user_key.as_deref(), Some("u-{env}"));
-        let one = p[0].vault_secret.as_ref().unwrap();
-        assert!(one.url_for("test").unwrap().contains("a%2Ftest"));
-        let per = p[1].vault_secret.as_ref().unwrap();
-        assert_eq!(per.url_for("dev").as_deref(), Some("d"));
-        assert!(per.url_for("prod").is_none());
+        assert_eq!(p[0].secret_command.as_deref(), Some("get {env}"));
     }
 
     #[test]
-    fn top_level_vault_settings_are_defaults_for_projects() {
-        let (p, _) = parse("db-user-key=\"u-{env}\"\nvault-secret=\"s\"\n[[projects]]\nname=\"a\"\npath=\"/x\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\ndb-user-key=\"own\"").unwrap();
+    fn top_level_secret_settings_are_defaults_for_projects() {
+        let (p, _) = parse("db-user-key=\"u-{env}\"\nsecret-command=\"s\"\n[[projects]]\nname=\"a\"\npath=\"/x\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\ndb-user-key=\"own\"").unwrap();
         assert_eq!(p[0].db_user_key.as_deref(), Some("u-{env}"));
         assert_eq!(p[1].db_user_key.as_deref(), Some("own"));
-        assert!(p[0].vault_secret.is_some() && p[1].vault_secret.is_some());
+        assert!(p[0].secret_command.is_some() && p[1].secret_command.is_some());
         assert!(p[0].db_password_key.is_none());
     }
 

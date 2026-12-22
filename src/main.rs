@@ -5,9 +5,9 @@ mod db;
 mod events;
 mod history;
 mod mcp_server;
+mod secrets;
 mod tui;
 mod update;
-mod vault;
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;

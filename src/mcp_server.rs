@@ -306,10 +306,10 @@ impl Server {
         let env = parse_env(arg(args, "env"))?;
         let cfg = self.projects.iter().find(|p| p.name == project);
         let db_name = cfg.and_then(|p| p.db_name.as_deref()).unwrap_or(&project);
-        let vault = cfg.and_then(|p| VaultKeys::of(p, env));
+        let secrets = cfg.and_then(|p| SecretKeys::of(p, env));
         let conns = db::load(std::slice::from_ref(&project))?;
         let mut conn = pick(&conns, arg(args, "connection"), env, Some(db_name))?;
-        let password = match &vault {
+        let password = match &secrets {
             Some(v) => {
                 let (user, password) = v.credentials(&conn)?;
                 conn.db_user = user;
@@ -352,14 +352,14 @@ impl Server {
         Ok(Target {
             conn,
             password,
-            vault,
+            secrets,
             session,
         })
     }
 
     /// Runs `f` on a fresh connection and closes the tunnel right after, so nothing stays open
-    /// between calls. If the database rejects the login and the project keeps its credentials in
-    /// Vault, refreshes them from Vault once and retries.
+    /// between calls. If the database rejects the login and the project keeps its credentials via
+    /// a secret command, refreshes them from the secret command once and retries.
     fn with_conn<T>(&self, args: &Value, f: impl Fn(&Conn, &str) -> Result<T>) -> Result<T> {
         let target = self.connect(args)?;
         let first = f(&target.conn, &target.password);
@@ -368,7 +368,7 @@ impl Server {
             return first;
         };
         let msg = format!("{e:#}");
-        let Some(v) = target.vault.as_ref().filter(|_| is_auth_error(&msg)) else {
+        let Some(v) = target.secrets.as_ref().filter(|_| is_auth_error(&msg)) else {
             target.release();
             return first;
         };
@@ -377,7 +377,9 @@ impl Server {
             == (target.conn.db_user.as_str(), target.password.as_str())
         {
             target.release();
-            bail!("{msg} (Vault holds the same credentials: the user may lack access)");
+            bail!(
+                "{msg} (the secret command returned the same credentials: the user may lack access)"
+            );
         }
         v.store(&target.conn, &user, &password)?;
         target.release();
@@ -391,7 +393,7 @@ impl Server {
 struct Target {
     conn: Conn,
     password: String,
-    vault: Option<VaultKeys>,
+    secrets: Option<SecretKeys>,
     /// Owns the tunnel (if any); dropping it interrupts the forward command.
     session: Option<Session>,
 }
@@ -411,9 +413,9 @@ impl Target {
     }
 }
 
-/// A project's Vault settings resolved for one environment.
-struct VaultKeys {
-    url: String,
+/// A project's secret-command settings resolved for one environment.
+struct SecretKeys {
+    command: String,
     user_key: String,
     password_key: String,
 }
@@ -423,11 +425,11 @@ fn is_auth_error(e: &str) -> bool {
     e.contains("password authentication failed") || e.contains("access denied for user")
 }
 
-impl VaultKeys {
-    fn of(p: &Project, env: Env) -> Option<VaultKeys> {
+impl SecretKeys {
+    fn of(p: &Project, env: Env) -> Option<SecretKeys> {
         let e = env.label();
-        Some(VaultKeys {
-            url: p.vault_secret.as_ref()?.url_for(e)?,
+        Some(SecretKeys {
+            command: p.secret_command.as_ref()?.replace("{env}", e),
             user_key: p.db_user_key.as_ref()?.replace("{env}", e),
             password_key: p.db_password_key.as_ref()?.replace("{env}", e),
         })
@@ -438,7 +440,7 @@ impl VaultKeys {
     }
 
     fn fetch(&self) -> Result<(String, String)> {
-        let mut v = crate::vault::fetch(&self.url, &[&self.user_key, &self.password_key])?;
+        let mut v = crate::secrets::fetch(&self.command, &[&self.user_key, &self.password_key])?;
         let password = v.pop().context("missing password")?;
         let user = v.pop().context("missing user")?;
         Ok((user, password))
@@ -449,7 +451,7 @@ impl VaultKeys {
         db::keychain_set(&c.account(), password)
     }
 
-    /// `(user, password)` from the Keychain; the first time (or if missing) they come from Vault.
+    /// `(user, password)` from the Keychain; the first time (or if missing) they come from the secret command.
     fn credentials(&self, c: &Conn) -> Result<(String, String)> {
         if let (Ok(u), Ok(p)) = (
             db::keychain_get(&Self::user_account(c)),
@@ -546,18 +548,18 @@ mod tests {
     }
 
     #[test]
-    fn vault_keys_expand_env_and_detect_auth_errors() {
+    fn secret_keys_expand_env_and_detect_auth_errors() {
         let (p, _) = crate::config::parse(
-            "[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nvault-secret=\"https://v/ui/vault/secrets/M/kv/s%2F{env}/details\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\nvault-secret=\"x\"",
+            "[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nsecret-command=\"get s/{env}\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\nsecret-command=\"x\"",
         )
         .unwrap();
-        let k = VaultKeys::of(&p[0], Env::Test).unwrap();
+        let k = SecretKeys::of(&p[0], Env::Test).unwrap();
         assert_eq!(
             (k.user_key.as_str(), k.password_key.as_str()),
             ("u-test", "p-test")
         );
-        assert!(k.url.contains("s%2Ftest"));
-        assert!(VaultKeys::of(&p[1], Env::Dev).is_none());
+        assert_eq!(k.command, "get s/test");
+        assert!(SecretKeys::of(&p[1], Env::Dev).is_none());
         assert!(is_auth_error(
             "FATAL: password authentication failed for user \"x\""
         ));
