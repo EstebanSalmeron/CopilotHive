@@ -9,7 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Padding, Paragraph};
 
-const PAGES: usize = 8;
+const PAGES: usize = 10;
 
 pub struct Tour {
     page: usize,
@@ -33,7 +33,8 @@ impl Tour {
                 self.page + 1
             }
             KeyCode::Left | KeyCode::Char('h') => self.page.saturating_sub(1),
-            KeyCode::Char(c @ '1'..='8') => c as usize - '1' as usize,
+            KeyCode::Char(c @ '1'..='9') => c as usize - '1' as usize,
+            KeyCode::Char('0') => 9,
             _ => self.page,
         };
         if page != self.page {
@@ -73,7 +74,7 @@ impl Tour {
                 )
                 .title_bottom(Line::styled(
                     format!(
-                        " {dots}  ←→ {}  1-{PAGES} {}  Esc {} ",
+                        " {dots}  ←→ {}  1-0 {}  Esc {} ",
                         tr("navegar", "navigate"),
                         tr("ir a", "go to"),
                         tr("cerrar", "close")
@@ -113,6 +114,20 @@ fn slide(page: usize, t: u64) -> Slide {
                     tr(
                         "abrir otra carpeta en una pestaña nueva",
                         "open another folder in a new tab",
+                    ),
+                ),
+                (
+                    "/",
+                    tr(
+                        "ir a proyecto (búsqueda difusa; también carpetas con sesiones pasadas)",
+                        "go to project (fuzzy search; also folders with past sessions)",
+                    ),
+                ),
+                (
+                    "r / `",
+                    tr(
+                        "pestañas recientes / alternar con la última",
+                        "recent tabs / toggle with the last one",
                     ),
                 ),
                 ("x", tr("cerrar la pestaña actual", "close the current tab")),
@@ -289,8 +304,8 @@ fn slide(page: usize, t: u64) -> Slide {
                 (
                     "S",
                     tr(
-                        "ajustes: tema oscuro/claro e idioma",
-                        "settings: dark/light theme and language",
+                        "ajustes: tema, paleta, idioma, inicio, intro y sonido",
+                        "settings: theme, palette, language, startup, intro and sound",
                     ),
                 ),
             ],
@@ -330,11 +345,83 @@ fn slide(page: usize, t: u64) -> Slide {
             ],
             demo_code(t),
         ),
+        7 => (
+            tr("Git y pull requests", "Git and pull requests"),
+            vec![
+                (
+                    "v",
+                    tr(
+                        "vista Git: grafo, archivos modificados y diff; b cambia de rama",
+                        "Git view: graph, changed files and diff; b switches branch",
+                    ),
+                ),
+                (
+                    "P",
+                    tr(
+                        "pull requests (requiere gh): conversación, checks y diff",
+                        "pull requests (needs gh): conversation, checks and diff",
+                    ),
+                ),
+                (
+                    "t / m",
+                    tr(
+                        "en un PR: borrador ↔ listo · merge (pide confirmación)",
+                        "in a PR: draft ↔ ready · merge (asks to confirm)",
+                    ),
+                ),
+                (
+                    "o",
+                    tr("abrir el PR en el navegador", "open the PR in the browser"),
+                ),
+            ],
+            demo_git(t),
+        ),
+        8 => (
+            tr("Bases de datos y Kubernetes", "Databases and Kubernetes"),
+            vec![
+                (
+                    "D",
+                    tr(
+                        "consola de BD (o /db <pregunta>): SQL de lectura; contraseña en el llavero",
+                        "DB console (or /db <question>): read SQL; password in the keychain",
+                    ),
+                ),
+                (
+                    "K",
+                    tr(
+                        "visor de Kubernetes: pods, services y port-forwards",
+                        "Kubernetes viewer: pods, services and port-forwards",
+                    ),
+                ),
+                (
+                    "l / f",
+                    tr(
+                        "en K: logs en streaming / port-forward",
+                        "in K: streaming logs / port-forward",
+                    ),
+                ),
+                (
+                    "c / n",
+                    tr(
+                        "en K: cambiar cluster / namespace",
+                        "in K: switch cluster / namespace",
+                    ),
+                ),
+            ],
+            demo_infra(t),
+        ),
         _ => (
             tr("Todo listo", "All set"),
             vec![
                 ("?", tr("ayuda con todas las teclas", "help with every key")),
                 ("t", tr("volver a ver este tutorial", "replay this tour")),
+                (
+                    "U",
+                    tr(
+                        "actualizar Hive si hay versión nueva",
+                        "update Hive when a new version is available",
+                    ),
+                ),
                 (
                     "q",
                     tr(
@@ -378,6 +465,46 @@ fn demo_code(t: u64) -> Vec<Line<'static>> {
             tr("   clic en el símbolo…", "   click the symbol…"),
             fg(c_dim()),
         ),
+    ]
+}
+
+fn demo_git(t: u64) -> Vec<Line<'static>> {
+    let ready = (t / 30) % 2 == 1;
+    let (state, st) = if ready {
+        ("✔ checks · ready", fg(c_ok()))
+    } else {
+        (
+            tr("● checks en curso · borrador", "● checks running · draft"),
+            fg(c_running()),
+        )
+    };
+    vec![
+        Line::from(vec![
+            Span::styled(" ⎇ feature/login ", bold(c_accent())),
+            Span::styled("a1b2c3d fix: login", fg(c_dim())),
+        ]),
+        Line::styled("   M src/auth.rs   A src/login.rs", fg(c_fg())),
+        Line::from(vec![
+            Span::styled("   PR #42  ", bold(c_fg())),
+            Span::styled(state, st),
+        ]),
+    ]
+}
+
+fn demo_infra(t: u64) -> Vec<Line<'static>> {
+    let on = (t / 20) % 2 == 1;
+    let (pod, st) = if on {
+        ("api-7d9f  Running  ⇄ 8080", fg(c_ok()))
+    } else {
+        ("api-7d9f  Running", fg(c_dim()))
+    };
+    vec![
+        Line::from(vec![
+            Span::styled(" [dev] ", bold(c_ok())),
+            Span::styled("select * from users limit 100", fg(c_fg())),
+        ]),
+        Line::styled(" K  1:Pods  2:Svc  3:Fwd", fg(c_dim())),
+        Line::styled(format!("   {pod}"), st),
     ]
 }
 
@@ -586,10 +713,11 @@ mod tests {
         assert_eq!(t.page, 0);
         assert!(!t.on_key(KeyCode::Char('4'), 5));
         assert_eq!((t.page, t.t0), (3, 5));
-        assert!(!t.on_key(KeyCode::Char('8'), 5));
-        assert_eq!(t.page, 7);
-        assert!(!t.on_key(KeyCode::Char('7'), 5));
+        assert!(!t.on_key(KeyCode::Char('0'), 5));
+        assert_eq!(t.page, 9);
+        assert!(!t.on_key(KeyCode::Char('9'), 5));
         assert!(!t.on_key(KeyCode::Right, 6));
+        assert_eq!(t.page, 9);
         assert!(t.on_key(KeyCode::Enter, 7), "Enter on the last page closes");
         assert!(Tour::new(0).on_key(KeyCode::Esc, 0));
     }
