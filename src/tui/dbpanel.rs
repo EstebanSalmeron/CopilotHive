@@ -956,6 +956,7 @@ impl Panel {
                 }
             }
             KeyCode::Tab => self.focus = Focus::Console,
+            KeyCode::BackTab => self.focus = Focus::Results,
             KeyCode::Char('a') => self.form = Some(Form::new(&self.projects, &self.db_names)),
             KeyCode::Char('e') if self.session.is_none() && !self.conns.is_empty() => {
                 self.form = Some(Form::edit(
@@ -1520,6 +1521,18 @@ mod tests {
         );
         p.on_key(KeyCode::Esc, KeyModifiers::NONE);
         assert!(p.form.is_none());
+    }
+
+    #[test]
+    fn tab_cycle_is_closed_in_both_directions() {
+        let mut p = Panel::open(vec!["x".into()], HashMap::new(), HashMap::new());
+        p.form = None;
+        p.focus = Focus::Nav;
+        assert!(matches!(
+            p.on_key(KeyCode::BackTab, KeyModifiers::NONE),
+            Key::Handled
+        ));
+        assert!(matches!(p.focus, Focus::Results));
     }
 
     #[test]

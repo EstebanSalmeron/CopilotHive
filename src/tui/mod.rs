@@ -1460,6 +1460,26 @@ impl App {
                 dbpanel::Key::Unhandled => {}
             }
         }
+        if self.focus == Pane::Code
+            && !t.typing
+            && matches!(code, KeyCode::Tab | KeyCode::BackTab)
+            && !t.extra_dirs.is_empty()
+            && t.code.is_some()
+        {
+            let dirs = Self::tab_dirs(t);
+            let cur = t.code.as_ref().map(|c| c.root().to_path_buf());
+            let at = dirs
+                .iter()
+                .position(|d| Some(d) == cur.as_ref())
+                .unwrap_or(0);
+            let step = if code == KeyCode::Tab {
+                1
+            } else {
+                dirs.len() - 1
+            };
+            self.open_code(dirs[(at + step) % dirs.len()].clone());
+            return false;
+        }
         match code {
             KeyCode::Tab | KeyCode::BackTab
                 if t.perm.is_none() && t.elicit.as_ref().is_some_and(elicit::Prompt::is_form) => {}
@@ -3415,6 +3435,27 @@ mod tests {
         assert!((a.month_credits() - 2.7).abs() < 1e-9);
         a.on_msg(tid, Msg::Lines(vec![u(&cur_ts, 1_500_000_000)]));
         assert!((a.month_credits() - 3.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tab_in_code_cycles_session_projects_not_tabs() {
+        let (d1, d2) = (std::env::temp_dir(), std::env::current_dir().unwrap());
+        let mut t = tab("a");
+        t.cwd = d1.to_string_lossy().into();
+        t.extra_dirs = vec![d2.to_string_lossy().into()];
+        let mut a = app(vec![t, tab("b")]);
+        a.open_code(d1.clone());
+        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(a.current, 0);
+        assert_eq!(
+            a.tabs[0].code.as_ref().map(|c| c.root()),
+            Some(d2.as_path())
+        );
+        a.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_eq!(
+            a.tabs[0].code.as_ref().map(|c| c.root()),
+            Some(d1.as_path())
+        );
     }
 
     #[test]
