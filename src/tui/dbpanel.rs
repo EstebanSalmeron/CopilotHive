@@ -5,6 +5,8 @@ use super::settings::tr;
 use super::theme::*;
 use super::widgets::{block, centered, trunc};
 use crate::db::{self, Conn, Env, Kind, Obj, Session, Table};
+use crate::secrets::{self, Keys};
+use anyhow::Context;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -30,8 +32,11 @@ enum Focus {
     Results,
 }
 
+/// Objects, schema text and, if refreshed from the secret command, the `(user, password)` to keep.
+type Ready = (Vec<Obj>, String, Option<(String, String)>);
+
 enum Reply {
-    Ready(Result<(Vec<Obj>, String), String>),
+    Ready(Result<Ready, String>),
     Query(Result<Table, String>),
 }
 
@@ -165,6 +170,7 @@ impl Form {
 pub(super) struct Panel {
     projects: Vec<String>,
     db_names: HashMap<String, String>,
+    keys: HashMap<String, Keys>,
     conns: Vec<Conn>,
     sel: usize,
     obj_sel: usize,
@@ -226,7 +232,11 @@ fn pad(s: &str, w: usize) -> String {
 
 impl Panel {
     /// `projects`: the tab's project, or every member project of a group session.
-    pub(super) fn open(projects: Vec<String>, db_names: HashMap<String, String>) -> Panel {
+    pub(super) fn open(
+        projects: Vec<String>,
+        db_names: HashMap<String, String>,
+        keys: HashMap<String, Keys>,
+    ) -> Panel {
         let (conns, msg) = match db::load(&projects) {
             Ok(c) => (c, None),
             Err(e) => (vec![], Some((true, format!("{e:#}")))),
@@ -235,6 +245,7 @@ impl Panel {
             form: conns.is_empty().then(|| Form::new(&projects, &db_names)),
             projects,
             db_names,
+            keys,
             conns,
             sel: 0,
             obj_sel: 0,
@@ -512,8 +523,12 @@ impl Panel {
         self.rx = None;
         let cancelled = std::mem::take(&mut self.cancelled);
         match reply {
-            Reply::Ready(Ok((objs, schema))) => {
+            Reply::Ready(Ok((objs, schema, creds))) => {
                 if let Some(mut s) = self.pending.take() {
+                    if let Some((user, password)) = creds {
+                        s.conn.db_user = user;
+                        s.password = password;
+                    }
                     s.objs = objs;
                     if let Some(q) = self.ask.take() {
                         self.ask_ready = Some(prompt_for(&s.conn, &q, &schema));
@@ -561,9 +576,14 @@ impl Panel {
             return;
         }
         self.session = None;
-        let password = match db::keychain_get(&conn.account()) {
-            Ok(p) => p,
-            Err(e) => return self.note(true, format!("{e:#}")),
+        let keys = self.keys.get(&conn.project).map(|k| k.for_env(conn.env));
+        let password = if keys.is_some() {
+            String::new()
+        } else {
+            match db::keychain_get(&conn.account()) {
+                Ok(p) => p,
+                Err(e) => return self.note(true, format!("{e:#}")),
+            }
         };
         let tunnel = if conn.forward.is_empty() {
             None
@@ -584,9 +604,16 @@ impl Panel {
         };
         let want_schema = self.ask.is_some();
         let (tx, rx) = channel();
-        let (c, pw, tn) = (conn.clone(), password.clone(), tunnel.clone());
+        let (mut c, mut pw, tn) = (conn.clone(), password.clone(), tunnel.clone());
         std::thread::spawn(move || {
             let res = (|| {
+                let mut creds = None;
+                if let Some(k) = &keys {
+                    let (user, password) = k.credentials(&c)?;
+                    c.db_user = user;
+                    pw = password;
+                    creds = Some((c.db_user.clone(), pw.clone()));
+                }
                 match &tn {
                     Some(t) => t.wait_ready(c.port, Duration::from_secs(45))?,
                     None if !db::port_open(c.port) => {
@@ -597,13 +624,25 @@ impl Panel {
                     }
                     None => {}
                 }
-                let objs = db::list_objects(&c, &pw)?;
+                let objs = match db::list_objects(&c, &pw) {
+                    Err(e) if keys.is_some() && secrets::is_auth_error(&format!("{e:#}")) => {
+                        // The stored credentials were rotated: refresh them once.
+                        let k = keys.as_ref().context("no secret settings")?;
+                        let (user, password) = k.fetch()?;
+                        k.store(&c, &user, &password)?;
+                        c.db_user = user;
+                        pw = password;
+                        creds = Some((c.db_user.clone(), pw.clone()));
+                        db::list_objects(&c, &pw)?
+                    }
+                    other => other?,
+                };
                 let schema = if want_schema {
                     db::schema_text(&c, &pw).unwrap_or_default()
                 } else {
                     String::new()
                 };
-                Ok((objs, schema))
+                Ok((objs, schema, creds))
             })()
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Reply::Ready(res));
@@ -766,7 +805,7 @@ impl Panel {
                 } else {
                     String::new()
                 };
-                (o, schema)
+                (o, schema, None)
             });
             let _ = tx.send(Reply::Ready(res.map_err(|e| format!("{e:#}"))));
         });
@@ -1463,7 +1502,11 @@ mod tests {
 
     #[test]
     fn empty_panel_opens_form_and_walks_fields() {
-        let mut p = Panel::open(vec!["proj-without-connections".into()], HashMap::new());
+        let mut p = Panel::open(
+            vec!["proj-without-connections".into()],
+            HashMap::new(),
+            HashMap::new(),
+        );
         assert!(p.form.is_some());
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Right, KeyModifiers::NONE);
@@ -1481,7 +1524,11 @@ mod tests {
 
     #[test]
     fn paste_fills_the_focused_form_field() {
-        let mut p = Panel::open(vec!["proj-without-connections".into()], HashMap::new());
+        let mut p = Panel::open(
+            vec!["proj-without-connections".into()],
+            HashMap::new(),
+            HashMap::new(),
+        );
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
         p.on_key(KeyCode::Tab, KeyModifiers::NONE);
@@ -1494,7 +1541,7 @@ mod tests {
 
     #[test]
     fn resolves_connection_by_name_and_env() {
-        let mut p = Panel::open(vec!["x".into()], HashMap::new());
+        let mut p = Panel::open(vec!["x".into()], HashMap::new(), HashMap::new());
         p.form = None;
         let c = |n: &str, env| Conn {
             project: "x".into(),
@@ -1524,7 +1571,7 @@ mod tests {
 
     #[test]
     fn slash_filters_objects_fuzzily() {
-        let mut p = Panel::open(vec!["x".into()], HashMap::new());
+        let mut p = Panel::open(vec!["x".into()], HashMap::new(), HashMap::new());
         p.form = None;
         let obj = |n: &str| Obj {
             schema: "public".into(),
@@ -1555,7 +1602,7 @@ mod tests {
 
     #[test]
     fn prod_write_needs_confirmation() {
-        let mut p = Panel::open(vec!["x".into()], HashMap::new());
+        let mut p = Panel::open(vec!["x".into()], HashMap::new(), HashMap::new());
         p.form = None;
         p.session = Some(Session {
             conn: Conn {
@@ -1590,7 +1637,7 @@ mod tests {
 
     #[test]
     fn ctrl_l_clears_console() {
-        let mut p = Panel::open(vec!["x".into()], HashMap::new());
+        let mut p = Panel::open(vec!["x".into()], HashMap::new(), HashMap::new());
         p.form = None;
         p.focus = Focus::Console;
         type_in(&mut p, "select 1");

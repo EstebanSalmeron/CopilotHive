@@ -2,6 +2,7 @@
 //! the Hive (`databases.toml`, passwords in the macOS Keychain). JSON-RPC over stdio, one message per line.
 use crate::config::Project;
 use crate::db::{self, Conn, Env, Running, Session, Table};
+use crate::secrets::{self, Keys};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -306,7 +307,7 @@ impl Server {
         let env = parse_env(arg(args, "env"))?;
         let cfg = self.projects.iter().find(|p| p.name == project);
         let db_name = cfg.and_then(|p| p.db_name.as_deref()).unwrap_or(&project);
-        let secrets = cfg.and_then(|p| SecretKeys::of(p, env));
+        let secrets = cfg.and_then(Keys::of).map(|k| k.for_env(env));
         let conns = db::load(std::slice::from_ref(&project))?;
         let mut conn = pick(&conns, arg(args, "connection"), env, Some(db_name))?;
         let password = match &secrets {
@@ -368,7 +369,11 @@ impl Server {
             return first;
         };
         let msg = format!("{e:#}");
-        let Some(v) = target.secrets.as_ref().filter(|_| is_auth_error(&msg)) else {
+        let Some(v) = target
+            .secrets
+            .as_ref()
+            .filter(|_| secrets::is_auth_error(&msg))
+        else {
             target.release();
             return first;
         };
@@ -393,7 +398,7 @@ impl Server {
 struct Target {
     conn: Conn,
     password: String,
-    secrets: Option<SecretKeys>,
+    secrets: Option<Keys>,
     /// Owns the tunnel (if any); dropping it interrupts the forward command.
     session: Option<Session>,
 }
@@ -410,58 +415,6 @@ impl Target {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-    }
-}
-
-/// A project's secret-command settings resolved for one environment.
-struct SecretKeys {
-    command: String,
-    user_key: String,
-    password_key: String,
-}
-
-fn is_auth_error(e: &str) -> bool {
-    let e = e.to_ascii_lowercase();
-    e.contains("password authentication failed") || e.contains("access denied for user")
-}
-
-impl SecretKeys {
-    fn of(p: &Project, env: Env) -> Option<SecretKeys> {
-        let e = env.label();
-        Some(SecretKeys {
-            command: p.secret_command.as_ref()?.replace("{env}", e),
-            user_key: p.db_user_key.as_ref()?.replace("{env}", e),
-            password_key: p.db_password_key.as_ref()?.replace("{env}", e),
-        })
-    }
-
-    fn user_account(c: &Conn) -> String {
-        format!("{}/user", c.account())
-    }
-
-    fn fetch(&self) -> Result<(String, String)> {
-        let mut v = crate::secrets::fetch(&self.command, &[&self.user_key, &self.password_key])?;
-        let password = v.pop().context("missing password")?;
-        let user = v.pop().context("missing user")?;
-        Ok((user, password))
-    }
-
-    fn store(&self, c: &Conn, user: &str, password: &str) -> Result<()> {
-        db::keychain_set(&Self::user_account(c), user)?;
-        db::keychain_set(&c.account(), password)
-    }
-
-    /// `(user, password)` from the Keychain; the first time (or if missing) they come from the secret command.
-    fn credentials(&self, c: &Conn) -> Result<(String, String)> {
-        if let (Ok(u), Ok(p)) = (
-            db::keychain_get(&Self::user_account(c)),
-            db::keychain_get(&c.account()),
-        ) {
-            return Ok((u, p));
-        }
-        let (user, password) = self.fetch()?;
-        self.store(c, &user, &password)?;
-        Ok((user, password))
     }
 }
 
@@ -545,26 +498,6 @@ mod tests {
             .handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"delete from t"}}}))
             .unwrap();
         assert_eq!(call["result"]["isError"], true);
-    }
-
-    #[test]
-    fn secret_keys_expand_env_and_detect_auth_errors() {
-        let (p, _) = crate::config::parse(
-            "[[projects]]\nname=\"a\"\npath=\"/x\"\ndb-user-key=\"u-{env}\"\ndb-password-key=\"p-{env}\"\nsecret-command=\"get s/{env}\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\nsecret-command=\"x\"",
-        )
-        .unwrap();
-        let k = SecretKeys::of(&p[0], Env::Test).unwrap();
-        assert_eq!(
-            (k.user_key.as_str(), k.password_key.as_str()),
-            ("u-test", "p-test")
-        );
-        assert_eq!(k.command, "get s/test");
-        assert!(SecretKeys::of(&p[1], Env::Dev).is_none());
-        assert!(is_auth_error(
-            "FATAL: password authentication failed for user \"x\""
-        ));
-        assert!(is_auth_error("ERROR 1045: Access denied for user 'x'"));
-        assert!(!is_auth_error("relation does not exist"));
     }
 
     #[test]
