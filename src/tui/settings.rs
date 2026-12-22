@@ -21,6 +21,7 @@ thread_local! {
     static SOUND: Cell<bool> = const { Cell::new(true) };
     static GROUP_NAV: Cell<bool> = const { Cell::new(true) };
     static KAMIKAZE: Cell<bool> = const { Cell::new(false) };
+    static SKIP_INTRO: Cell<bool> = const { Cell::new(false) };
     static TOOL_STYLE: Cell<ToolStyle> = const { Cell::new(ToolStyle::Dim) };
 }
 
@@ -107,6 +108,11 @@ pub fn set_kamikaze(on: bool) {
     KAMIKAZE.set(on);
 }
 
+/// Skips the animated startup screen (off by default).
+pub fn skip_intro() -> bool {
+    SKIP_INTRO.get()
+}
+
 pub fn tool_style() -> ToolStyle {
     TOOL_STYLE.get()
 }
@@ -163,6 +169,7 @@ struct Saved {
     group_nav: Option<bool>,
     tool_style: Option<String>,
     kamikaze: Option<bool>,
+    skip_intro: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -184,6 +191,7 @@ pub fn load(lazy_default: bool) {
     OPEN_RECENT.set(saved.open_recent.unwrap_or(false));
     GROUP_NAV.set(saved.group_nav.unwrap_or(true));
     KAMIKAZE.set(saved.kamikaze.unwrap_or(false));
+    SKIP_INTRO.set(saved.skip_intro.unwrap_or(false));
     TOOL_STYLE.set(ToolStyle::from_key(
         saved.tool_style.as_deref().unwrap_or_default(),
     ));
@@ -202,18 +210,19 @@ fn save() -> std::io::Result<()> {
     std::fs::write(
         p,
         format!(
-            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ngroup_nav = {}\ntool_style = \"{}\"\nkamikaze = {}\n",
+            "theme = \"{theme}\"\npalette = \"{palette}\"\nlang = \"{lang}\"\nlazy_start = {}\nsound = {}\nopen_recent = {}\ngroup_nav = {}\ntool_style = \"{}\"\nkamikaze = {}\nskip_intro = {}\n",
             lazy(),
             sound(),
             open_recent(),
             group_nav(),
             tool_style().key(),
-            kamikaze()
+            kamikaze(),
+            skip_intro()
         ),
     )
 }
 
-const ROWS: usize = 9;
+const ROWS: usize = 10;
 
 pub(super) struct Menu {
     sel: usize,
@@ -250,6 +259,7 @@ impl Menu {
                     3 => LAZY.set(!lazy()),
                     4 => SOUND.set(!sound()),
                     8 => KAMIKAZE.set(!kamikaze()),
+                    9 => SKIP_INTRO.set(!skip_intro()),
                     _ => {}
                 }
                 self.error = save().err().map(|e| e.to_string());
@@ -318,6 +328,14 @@ impl Menu {
             (
                 "Kamikaze",
                 value(if kamikaze() { tr("Sí", "Yes") } else { "No" }),
+            ),
+            (
+                tr("Intro", "Intro"),
+                value(if skip_intro() {
+                    tr("Omitir", "Skip")
+                } else {
+                    tr("Mostrar", "Show")
+                }),
             ),
         ];
         let mut lines: Vec<Line<'static>> = rows
@@ -393,6 +411,19 @@ mod tests {
         m.on_key(KeyCode::Left);
         assert_eq!(tool_style(), s);
         assert_eq!(ToolStyle::from_key("bogus"), ToolStyle::Dim);
+    }
+
+    #[test]
+    fn tenth_row_toggles_skip_intro() {
+        let mut m = Menu::new();
+        assert!(!skip_intro());
+        for _ in 0..9 {
+            m.on_key(KeyCode::Down);
+        }
+        m.on_key(KeyCode::Enter);
+        assert!(skip_intro());
+        m.on_key(KeyCode::Enter);
+        assert!(!skip_intro());
     }
 
     #[test]

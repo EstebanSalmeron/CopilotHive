@@ -2732,7 +2732,9 @@ pub async fn run(
     let r = match execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste) {
         Ok(()) => {
             let _guard = TermGuard;
-            let _ = splash::play(&mut term, &splash_rx);
+            if !settings::skip_intro() {
+                let _ = splash::play(&mut term, &splash_rx);
+            }
             event_loop(&mut term, &mut app, &mut rx).await
         }
         Err(e) => Err(e.into()),
