@@ -17,13 +17,15 @@ allow_all = false
 # Modelo de la sesión al arrancar (id tal como lo lista Copilot).
 model = "claude-sonnet-4.5"
 # Nombre de base de datos opcional: se precarga en `db_name` al añadir una conexión DB
+# (por defecto, el nombre del proyecto).
 # del proyecto (`db_user` se precarga con "mcp_readonly_user").
 db-name = "backend"
 # Credenciales en HashiCorp Vault (opcionales, para `copilot-hive mcp`). `{env}` se expande a
 # dev/test/prod. `vault-secret` es la URL de la UI del secreto KV (una sola, o una tabla por entorno:
 # [projects.vault-secret] dev = "…" test = "…"). La primera vez se leen estas dos claves con el CLI
 # `vault` (tu login) y se guardan en el llavero de macOS; después ya no se consulta Vault salvo que
-# la BD rechace la contraseña.
+# la BD rechace la contraseña. Estas tres claves también valen a nivel superior del fichero (antes
+# del primer [[projects]]) como valor por defecto de todos los proyectos.
 db-user-key = "ai-postgres-{env}-instance-3-user"
 db-password-key = "ai-postgres-{env}-instance-3-password"
 vault-secret = "https://vault.example.com/ui/vault/secrets/MOUNT/kv/ruta%2Fdel%2Fsecreto-{env}/details"

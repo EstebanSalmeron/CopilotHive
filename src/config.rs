@@ -54,6 +54,13 @@ struct Config {
     /// Start only the focused tab's session; the others start when first shown (default false).
     #[serde(default)]
     lazy_start: bool,
+    /// Defaults for every project that does not set its own (see `Project`).
+    #[serde(rename = "db-user-key")]
+    db_user_key: Option<String>,
+    #[serde(rename = "db-password-key")]
+    db_password_key: Option<String>,
+    #[serde(rename = "vault-secret")]
+    vault_secret: Option<VaultSecret>,
     projects: Vec<Project>,
 }
 
@@ -67,7 +74,16 @@ pub fn parse(text: &str) -> Result<(Vec<Project>, bool)> {
     if c.projects.is_empty() {
         bail!("config has no projects");
     }
-    Ok((c.projects, c.lazy_start))
+    let mut projects = c.projects;
+    for p in &mut projects {
+        p.db_user_key = p.db_user_key.take().or_else(|| c.db_user_key.clone());
+        p.db_password_key = p
+            .db_password_key
+            .take()
+            .or_else(|| c.db_password_key.clone());
+        p.vault_secret = p.vault_secret.take().or_else(|| c.vault_secret.clone());
+    }
+    Ok((projects, c.lazy_start))
 }
 
 /// Adds the current directory as a project unless a configured one already points to it.
@@ -145,6 +161,15 @@ mod tests {
         let per = p[1].vault_secret.as_ref().unwrap();
         assert_eq!(per.url_for("dev").as_deref(), Some("d"));
         assert!(per.url_for("prod").is_none());
+    }
+
+    #[test]
+    fn top_level_vault_settings_are_defaults_for_projects() {
+        let (p, _) = parse("db-user-key=\"u-{env}\"\nvault-secret=\"s\"\n[[projects]]\nname=\"a\"\npath=\"/x\"\n[[projects]]\nname=\"b\"\npath=\"/y\"\ndb-user-key=\"own\"").unwrap();
+        assert_eq!(p[0].db_user_key.as_deref(), Some("u-{env}"));
+        assert_eq!(p[1].db_user_key.as_deref(), Some("own"));
+        assert!(p[0].vault_secret.is_some() && p[1].vault_secret.is_some());
+        assert!(p[0].db_password_key.is_none());
     }
 
     #[test]

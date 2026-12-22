@@ -96,11 +96,11 @@ impl Form {
         form
     }
 
+    /// The project's `db-name`, or the project name itself (databases usually match the repo name).
     fn default_db(&self, proj: usize) -> &str {
-        self.projects
-            .get(proj)
-            .and_then(|p| self.db_names.get(p))
-            .map_or("", String::as_str)
+        self.projects.get(proj).map_or("", |p| {
+            self.db_names.get(p).map_or(p.as_str(), String::as_str)
+        })
     }
 
     /// Switches project, replacing `db_name` only while it is empty or still the old default.
@@ -1418,7 +1418,7 @@ mod tests {
         assert_eq!(f.value(F_DB), "styles");
         assert_eq!(f.value(F_USER), "mcp_readonly_user");
         f.cycle_project(1);
-        assert_eq!(f.value(F_DB), "");
+        assert_eq!(f.value(F_DB), "b");
         f.cycle_project(0);
         f.fields[F_DB].value = "custom".into();
         f.cycle_project(1);

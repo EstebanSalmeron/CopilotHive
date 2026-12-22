@@ -13,10 +13,7 @@ const DEFAULT_ROWS: usize = 100;
 const MAX_TEXT: usize = 100_000;
 
 pub fn serve(projects: Vec<Project>) -> Result<()> {
-    let mut srv = Server {
-        projects,
-        active: None,
-    };
+    let srv = Server { projects };
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -37,8 +34,6 @@ pub fn serve(projects: Vec<Project>) -> Result<()> {
 
 struct Server {
     projects: Vec<Project>,
-    /// Only one connection (and tunnel) is kept at a time: tunnels of different envs share ports.
-    active: Option<Session>,
 }
 
 fn error(id: Value, code: i32, message: &str) -> Value {
@@ -204,7 +199,7 @@ fn table_json(t: &Table, max_rows: usize) -> String {
 }
 
 impl Server {
-    fn handle(&mut self, msg: &Value) -> Option<Value> {
+    fn handle(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id")?.clone();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -230,7 +225,7 @@ impl Server {
         Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
 
-    fn call(&mut self, name: &str, args: &Value) -> Result<String> {
+    fn call(&self, name: &str, args: &Value) -> Result<String> {
         match name {
             "list_connections" => self.list_connections(arg(args, "project")),
             "list_tables" => {
@@ -304,15 +299,16 @@ impl Server {
             .context("`project` is required (the current directory is not a configured project)")
     }
 
-    /// Resolves the connection and makes sure it is reachable (starting its forward command if needed).
-    fn connect(&mut self, args: &Value) -> Result<Target> {
+    /// Resolves the connection and makes sure it is reachable, starting its forward command if
+    /// needed. The tunnel lives only as long as the returned `Target`.
+    fn connect(&self, args: &Value) -> Result<Target> {
         let project = self.project_name(args)?;
         let env = parse_env(arg(args, "env"))?;
         let cfg = self.projects.iter().find(|p| p.name == project);
-        let db_name = cfg.and_then(|p| p.db_name.clone());
+        let db_name = cfg.and_then(|p| p.db_name.as_deref()).unwrap_or(&project);
         let vault = cfg.and_then(|p| VaultKeys::of(p, env));
         let conns = db::load(std::slice::from_ref(&project))?;
-        let mut conn = pick(&conns, arg(args, "connection"), env, db_name.as_deref())?;
+        let mut conn = pick(&conns, arg(args, "connection"), env, Some(db_name))?;
         let password = match &vault {
             Some(v) => {
                 let (user, password) = v.credentials(&conn)?;
@@ -321,27 +317,19 @@ impl Server {
             }
             None => db::keychain_get(&conn.account())?,
         };
-        let target = Target {
-            conn,
-            password,
-            vault,
-        };
-        let conn = &target.conn;
-        if let Some(s) = &self.active
-            && s.conn == *conn
-            && s.password == target.password
-            && db::port_open(conn.port)
-        {
-            return Ok(target);
-        }
-        self.active = None;
         for _ in 0..20 {
             if !db::port_open(conn.port) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        let tunnel = if conn.forward.is_empty() {
+        let session = if conn.forward.is_empty() {
+            if !db::port_open(conn.port) {
+                bail!(
+                    "nothing listens on port {} (no forward command set)",
+                    conn.port
+                );
+            }
             None
         } else if db::port_open(conn.port) {
             bail!(
@@ -351,44 +339,52 @@ impl Server {
             );
         } else {
             let t = db::Tunnel::start(&conn.forward)?;
+            // Built before waiting so a failed start still stops the tunnel on drop.
+            let s = Session {
+                conn: conn.clone(),
+                password: password.clone(),
+                tunnel: Some(t.clone()),
+                objs: vec![],
+            };
             t.wait_ready(conn.port, Duration::from_secs(45))?;
-            Some(t)
+            Some(s)
         };
-        if tunnel.is_none() && !db::port_open(conn.port) {
-            bail!(
-                "nothing listens on port {} (no forward command set)",
-                conn.port
-            );
-        }
-        self.active = Some(Session {
-            conn: conn.clone(),
-            password: target.password.clone(),
-            tunnel,
-            objs: vec![],
-        });
-        Ok(target)
+        Ok(Target {
+            conn,
+            password,
+            vault,
+            session,
+        })
     }
 
-    /// Runs `f` on the resolved connection; if the database rejects the login and the project keeps
-    /// its credentials in Vault, refreshes them from Vault once and retries.
-    fn with_conn<T>(&mut self, args: &Value, f: impl Fn(&Conn, &str) -> Result<T>) -> Result<T> {
+    /// Runs `f` on a fresh connection and closes the tunnel right after, so nothing stays open
+    /// between calls. If the database rejects the login and the project keeps its credentials in
+    /// Vault, refreshes them from Vault once and retries.
+    fn with_conn<T>(&self, args: &Value, f: impl Fn(&Conn, &str) -> Result<T>) -> Result<T> {
         let target = self.connect(args)?;
-        match f(&target.conn, &target.password) {
-            Err(e) if target.vault.is_some() && is_auth_error(&format!("{e:#}")) => {
-                let v = target.vault.as_ref().context("no vault settings")?;
-                let (user, password) = v.fetch()?;
-                if (user.as_str(), password.as_str())
-                    == (target.conn.db_user.as_str(), target.password.as_str())
-                {
-                    bail!("{e:#} (Vault holds the same credentials: the user may lack access)");
-                }
-                v.store(&target.conn, &user, &password)?;
-                self.active = None;
-                let target = self.connect(args)?;
-                f(&target.conn, &target.password)
-            }
-            r => r,
+        let first = f(&target.conn, &target.password);
+        let Err(e) = &first else {
+            target.release();
+            return first;
+        };
+        let msg = format!("{e:#}");
+        let Some(v) = target.vault.as_ref().filter(|_| is_auth_error(&msg)) else {
+            target.release();
+            return first;
+        };
+        let (user, password) = v.fetch()?;
+        if (user.as_str(), password.as_str())
+            == (target.conn.db_user.as_str(), target.password.as_str())
+        {
+            target.release();
+            bail!("{msg} (Vault holds the same credentials: the user may lack access)");
         }
+        v.store(&target.conn, &user, &password)?;
+        target.release();
+        let target = self.connect(args)?;
+        let second = f(&target.conn, &target.password);
+        target.release();
+        second
     }
 }
 
@@ -396,6 +392,23 @@ struct Target {
     conn: Conn,
     password: String,
     vault: Option<VaultKeys>,
+    /// Owns the tunnel (if any); dropping it interrupts the forward command.
+    session: Option<Session>,
+}
+
+impl Target {
+    /// Stops the tunnel and waits (briefly) until its port is free again.
+    fn release(self) {
+        let port = self.conn.port;
+        let tunneled = self.session.is_some();
+        drop(self);
+        for _ in 0..20 {
+            if !tunneled || !db::port_open(port) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
 }
 
 /// A project's Vault settings resolved for one environment.
@@ -468,10 +481,7 @@ mod tests {
     }
 
     fn server() -> Server {
-        Server {
-            projects: vec![],
-            active: None,
-        }
+        Server { projects: vec![] }
     }
 
     #[test]
@@ -512,7 +522,7 @@ mod tests {
 
     #[test]
     fn protocol_basics() {
-        let mut s = server();
+        let s = server();
         let init = s
             .handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}))
             .unwrap();
