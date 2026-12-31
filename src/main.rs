@@ -5,6 +5,7 @@ mod db;
 mod events;
 mod history;
 mod mcp_server;
+mod ntfy;
 mod secrets;
 mod tui;
 mod update;

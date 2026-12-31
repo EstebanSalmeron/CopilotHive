@@ -5,6 +5,9 @@
 # También se puede cambiar en el menú de ajustes (`S`); lo guardado ahí tiene prioridad.
 lazy_start = false
 
+# Opcional: tecla `N` crea sola un servidor ntfy con docker; con esto usas un topic existente en su lugar.
+# ntfy_url = "https://ntfy.sh/mi-topic-secreto"
+
 [[projects]]
 name = "backend"
 path = "/ruta/absoluta/al/proyecto"

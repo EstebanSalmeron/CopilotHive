@@ -440,6 +440,12 @@ fn draw_tabs(app: &App, f: &mut Frame, tick: u64, area: Rect) {
                 fg(c_dim()).patch(Style::new().bg(if active { c_surface() } else { c_bg() })),
             ));
         }
+        if t.notify {
+            label.push(Span::styled(
+                "🔔 ",
+                Style::new().bg(if active { c_surface() } else { c_bg() }),
+            ));
+        }
         let subs = t.tree.active_subagents();
         if subs > 0 {
             label.push(Span::styled(
@@ -1860,6 +1866,7 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("o", tr("abrir", "open")),
             ("S", tr("ajustes", "settings")),
             ("M", "MCP"),
+            ("N", tr("aviso móvil", "phone push")),
             ("p", "prompts"),
             ("H", tr("historial", "history")),
             ("v", "git"),
