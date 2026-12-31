@@ -462,6 +462,15 @@ impl Tab {
         true
     }
 
+    /// Sends a push notification for this tab when they are enabled (`N`).
+    fn push_notify(&self, what: &str) {
+        if self.notify
+            && let Some(url) = crate::ntfy::url()
+        {
+            crate::ntfy::publish(&url, &format!("{} {what}", self.name));
+        }
+    }
+
     fn needs_attention(&self) -> bool {
         self.perm.is_some() || self.elicit.is_some()
     }
@@ -739,10 +748,12 @@ impl App {
             Msg::Perm(p) => {
                 t.perm = Some(p);
                 splash::play_sfx(splash::Sfx::Question);
+                t.push_notify("needs permission");
             }
             Msg::Elicit(e) => {
                 t.elicit = Some(elicit::Prompt::new(e));
                 splash::play_sfx(splash::Sfx::Question);
+                t.push_notify("has a question");
             }
             Msg::Lines(ls) => {
                 ls.iter().for_each(|l| t.tree.apply(l));
@@ -779,11 +790,7 @@ impl App {
                 t.elicit = None;
                 if reason != "cancelled" {
                     splash::play_sfx(splash::Sfx::Done);
-                    if t.notify
-                        && let Some(url) = crate::ntfy::url()
-                    {
-                        crate::ntfy::publish(&url, &format!("{} finished", t.name));
-                    }
+                    t.push_notify("finished");
                 }
                 if reason == "cancelled" {
                     t.push(Item::Note(
