@@ -98,6 +98,7 @@ Other optional settings (see [`docs/config.example.toml`](docs/config.example.to
 ```toml
 # Top level, before the first [[projects]]
 lazy_start = false                # only start the focused tab's session; others start when first shown
+# ntfy_url = "https://ntfy.sh/my-private-topic"  # optional: use this topic instead of the app's own docker ntfy server (`N`)
 # db-user-key / db-password-key / secret-command may also be set here as defaults for every project
 
 [[projects]]

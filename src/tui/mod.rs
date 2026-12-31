@@ -69,6 +69,7 @@ enum Msg {
     Warn(String),
     NewVersion(String),
     Updated(Result<(), String>),
+    Ntfy(Result<crate::ntfy::Server, String>),
     Failed(String),
     History(history::Loaded),
     Open(open::Loaded),
@@ -189,6 +190,8 @@ struct Tab {
     config: Vec<ConfigOpt>,
     /// Auto-approve every permission request (mirrors the ACP `allow_all` option).
     allow_all: bool,
+    /// Push a phone notification (ntfy) when a turn finishes; toggled with `N`.
+    notify: bool,
     /// `allow_all` from the projects config; survives turning kamikaze mode off.
     config_allow_all: bool,
     defs: Vec<AgentDef>,
@@ -286,6 +289,7 @@ impl Tab {
             ctl,
             config: vec![],
             allow_all: false,
+            notify: false,
             config_allow_all: false,
             defs,
             assigned,
@@ -601,6 +605,7 @@ pub struct App {
     month_sessions: HashMap<String, u64>,
     month_loaded: bool,
     tx: Tx,
+    ntfy_starting: bool,
     tick: u64,
 }
 
@@ -644,6 +649,7 @@ impl App {
                     t.push(Item::Note(text));
                 }
             }
+            Msg::Ntfy(r) => self.on_ntfy_ready(id, r),
             m => self.on_msg_tab(id, m),
         }
     }
@@ -773,6 +779,11 @@ impl App {
                 t.elicit = None;
                 if reason != "cancelled" {
                     splash::play_sfx(splash::Sfx::Done);
+                    if t.notify
+                        && let Some(url) = crate::ntfy::url()
+                    {
+                        crate::ntfy::publish(&url, &format!("{} finished", t.name));
+                    }
                 }
                 if reason == "cancelled" {
                     t.push(Item::Note(
@@ -794,7 +805,8 @@ impl App {
             | Msg::MonthUsage(_)
             | Msg::LastPrompts(_)
             | Msg::NewVersion(_)
-            | Msg::Updated(_) => {}
+            | Msg::Updated(_)
+            | Msg::Ntfy(_) => {}
         }
     }
 
@@ -1849,6 +1861,7 @@ impl App {
             KeyCode::Char('/') => self.open_jump(),
             KeyCode::Char('r') => self.open_recent(),
             KeyCode::Char('`' | '§') => self.toggle_last_tab(),
+            KeyCode::Char('N') => self.toggle_notify(),
             KeyCode::Char('M') => self.mcp = Some(mcp::Menu::new(&t.name, &t.cwd)),
             KeyCode::Char('p') => {
                 let draft = t.editor.text.clone();
@@ -2323,6 +2336,75 @@ impl App {
         }
     }
 
+    /// Toggles push notifications for the current tab; the first time it creates the ntfy server.
+    fn toggle_notify(&mut self) {
+        let id = self.tabs[self.current].id;
+        let note = if crate::ntfy::url().is_some() {
+            let t = &mut self.tabs[self.current];
+            t.notify = !t.notify;
+            if t.notify {
+                settings::tr("notificaciones push activadas", "push notifications on")
+            } else {
+                settings::tr("notificaciones push desactivadas", "push notifications off")
+            }
+        } else if self.ntfy_starting {
+            settings::tr(
+                "el servidor ntfy se está iniciando…",
+                "ntfy server is still starting…",
+            )
+        } else {
+            self.ntfy_starting = true;
+            let tx = self.tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let r = crate::ntfy::setup().map_err(|e| format!("{e:#}"));
+                let _ = tx.send((id, Msg::Ntfy(r)));
+            });
+            settings::tr(
+                "creando el servidor ntfy con docker (la primera vez descarga la imagen)…",
+                "creating the ntfy server with docker (first run pulls the image)…",
+            )
+        };
+        self.tabs[self.current].push(Item::Note(note.into()));
+    }
+
+    fn on_ntfy_ready(&mut self, id: usize, r: Result<crate::ntfy::Server, String>) {
+        self.ntfy_starting = false;
+        let text = match r {
+            Ok(s) => {
+                if let Some(u) = crate::ntfy::url() {
+                    crate::ntfy::publish(&u, "Copilot Hive connected");
+                }
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    t.notify = true;
+                }
+                format!(
+                    "{} {}  ·  topic: {}",
+                    settings::tr(
+                        "servidor ntfy listo. En la app ntfy del móvil: ajustes → añadir servidor predeterminado/usar otro servidor:",
+                        "ntfy server ready. In the phone's ntfy app: use another server:",
+                    ),
+                    s.base,
+                    s.topic
+                )
+            }
+            Err(e) => format!(
+                "{}: {e}",
+                settings::tr(
+                    "no se pudo crear el servidor ntfy",
+                    "could not create the ntfy server"
+                )
+            ),
+        };
+        let idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == id)
+            .unwrap_or(self.current);
+        if let Some(t) = self.tabs.get_mut(idx) {
+            t.push(Item::Note(text));
+        }
+    }
+
     /// Opens the past-sessions list for the current tab's folder.
     fn start_update(&mut self) {
         let note = if self.updating {
@@ -2716,6 +2798,7 @@ pub async fn run(
         db_keys,
         new_version: None,
         updating: false,
+        ntfy_starting: false,
         saved_n: multi::load().len(),
         next_id: tabs.len(),
         recent: tabs.get(focus).map(|t| vec![t.id]).unwrap_or_default(),
@@ -2891,6 +2974,7 @@ mod tests {
             saved_n: 0,
             new_version: None,
             updating: false,
+            ntfy_starting: false,
             next_id: tabs.len(),
             recent: tabs.first().map(|t| vec![t.id]).unwrap_or_default(),
             tabs,

@@ -39,6 +39,8 @@ struct Config {
     /// Start only the focused tab's session; the others start when first shown (default false).
     #[serde(default)]
     lazy_start: bool,
+    /// ntfy topic URL (e.g. `https://ntfy.sh/my-private-topic`); enables the per-tab `N` push toggle.
+    ntfy_url: Option<String>,
     /// Defaults for every project that does not set its own (see `Project`).
     #[serde(rename = "db-user-key")]
     db_user_key: Option<String>,
@@ -47,6 +49,13 @@ struct Config {
     #[serde(rename = "secret-command")]
     secret_command: Option<String>,
     projects: Vec<Project>,
+}
+
+static NTFY_URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Configured ntfy topic URL, if any.
+pub fn ntfy_url() -> Option<&'static str> {
+    NTFY_URL.get().and_then(|u| u.as_deref())
 }
 
 pub fn default_path() -> Result<PathBuf> {
@@ -59,6 +68,7 @@ pub fn parse(text: &str) -> Result<(Vec<Project>, bool)> {
     if c.projects.is_empty() {
         bail!("config has no projects");
     }
+    let _ = NTFY_URL.set(c.ntfy_url.filter(|u| !u.trim().is_empty()));
     let mut projects = c.projects;
     for p in &mut projects {
         p.db_user_key = p.db_user_key.take().or_else(|| c.db_user_key.clone());
