@@ -1866,6 +1866,7 @@ fn draw_status(app: &App, f: &mut Frame, area: Rect, others: usize) {
             ("o", tr("abrir", "open")),
             ("S", tr("ajustes", "settings")),
             ("M", "MCP"),
+            ("N", tr("aviso móvil", "phone push")),
             ("p", "prompts"),
             ("H", tr("historial", "history")),
             ("v", "git"),

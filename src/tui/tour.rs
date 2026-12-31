@@ -295,6 +295,13 @@ fn slide(page: usize, t: u64) -> Slide {
                     ),
                 ),
                 (
+                    "N",
+                    tr(
+                        "aviso push al móvil (ntfy) al terminar el turno, por pestaña",
+                        "phone push (ntfy) when the turn finishes, per tab",
+                    ),
+                ),
+                (
                     "H",
                     tr(
                         "historial: ver o reanudar sesiones anteriores",
