@@ -842,8 +842,14 @@ impl App {
         } else {
             "💤"
         };
-        let name = self.tabs.get(self.current).map_or("hive", |t| &t.name);
-        format!("{icon} {name}")
+        let cur = self.tabs.get(self.current);
+        let name = cur.map_or("hive", |t| &t.name);
+        let bell = if cur.is_some_and(|t| t.notify) {
+            "🔔"
+        } else {
+            ""
+        };
+        format!("{icon}{bell} {name}")
     }
 
     fn has_modal(&self) -> bool {
@@ -3234,6 +3240,8 @@ mod tests {
             reply,
         });
         assert_eq!(a.window_title(), "❓ a");
+        a.tabs[0].notify = true;
+        assert_eq!(a.window_title(), "❓🔔 a");
     }
 
     #[test]
