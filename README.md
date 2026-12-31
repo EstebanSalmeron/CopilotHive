@@ -25,7 +25,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 - **Reusable local prompts (`p` / `Ctrl+S`):** shared prompt library stored locally in `~/.config/copilot-hive/prompts.toml`.
 - **Models, subagents & MCP control:** switch model (`m`) and reasoning effort (`e`), pin required subagent models (`🔒`), enable/disable MCP servers per project (`M`), and resume past sessions (`H`).
 - **Terminal tab status icon:** the window title is prefixed with an aggregate status over all tabs (❓ pending permission/question, 🧠 an agent working, 💤 idle), useful in terminals like Ghostty. A 🔔 is added next to it when phone notifications are on for the current tab.
-- **Phone notifications (`N`):** per-tab toggle that pushes "<tab> finished" to your phone through ntfy. The first press starts a personal ntfy server in docker (`copilot-hive-ntfy`, port 8088, random private topic saved in `~/.config/copilot-hive/ntfy.json`) and shows the address and topic to subscribe to in the ntfy app; the phone must reach this machine (same Wi-Fi/Tailscale). Set `ntfy_url` in `projects.toml` to use an existing topic instead.
+- **Phone notifications (`N`):** per-tab toggle that pushes to your phone through ntfy when the tab's turn finishes or it asks a question / needs a permission (🔔 in the tab bar while enabled; state is not kept between runs). The first press starts a personal ntfy server in docker (`copilot-hive-ntfy`, port 8088, random private topic saved in `~/.config/copilot-hive/ntfy.json`) and shows the address and topic to subscribe to in the ntfy app; the phone must reach this machine (same Wi-Fi/Tailscale). Set `ntfy_url` in `projects.toml` to use an existing topic instead.
 - **Sounds & intro:** an animated startup screen and notification sounds (agent done, permission/question, PR merged). Both can be turned off in Settings (`S`: *Sound*, *Skip intro*); start with `--no-sound` to mute a single run. Sounds work on macOS (`afplay`) and Linux (`paplay` or `aplay`) only.
 - **Interactive tutorial (`t`):** a 10-page animated tour of the main features; it never opens by itself.
 - **Mouse, themes & i18n:** independent pane focus and scrolling (`]`/`[` or mouse click/wheel), dark/light theme, and English/Spanish UI (`S`).
@@ -36,6 +36,7 @@ It connects to Copilot over **ACP** ([Agent Client Protocol](https://docs.github
 
 - **Rust** stable (2024 edition) — only to build from source.
 - **GitHub Copilot CLI** (`copilot`) installed and authenticated in your `PATH` with ACP support (`copilot --acp --stdio`).
+- Optional: `docker` for the built-in ntfy server (`N`), `gh` for the PR view, `kubectl` for the Kubernetes viewer, `psql`/`mysql` for the SQL console.
 - TrueColor-capable terminal (minimum `60×20`; sidebar appears at `100+` columns).
 
 ## Install & run
@@ -163,7 +164,7 @@ Register it once in `~/.copilot/mcp-config.json` (the binary must be a release t
 | `m` / `e` | Change model / reasoning effort |
 | `/` | Fuzzy-jump to an open project, or reopen a folder with past sessions (`↺`) and resume one |
 | `H` / `o` | Session history / open folder in new tab |
-| `N` | Toggle phone push (ntfy) when this tab's turn finishes; the first press creates a personal ntfy server with docker and shows the address/topic to subscribe to in the ntfy app |
+| `N` | Toggle phone push (ntfy) when this tab's turn finishes or it needs a question/permission answer; the first press creates a personal ntfy server with docker and shows the address/topic to subscribe to in the ntfy app |
 | `M` / `S` / `A` | MCP servers / settings (theme, language, startup project: first or most recent, sound, skip intro, kamikaze mode) / allow all |
 | `?` / `q` | Help (in the selected language, English or Spanish) / quit |
 
@@ -189,6 +190,7 @@ Full keybinding reference in [`docs/tui-keys.md`](docs/tui-keys.md).
 
 - `src/acp/`: minimal JSON-RPC over NDJSON client for `copilot --acp --stdio`.
 - `src/events.rs` & `src/history.rs`: incremental `events.jsonl` reader for subagent trees, session history, and monthly usage.
+- `src/ntfy.rs`: ntfy push notifications (local docker server or custom `ntfy_url`, published with `curl`).
 - `src/db.rs`, `src/secrets.rs` & `src/mcp_server.rs`: DB clients, Keychain credentials and the read-only database MCP.
 - `src/tui/`: `ratatui` interface (tabs, markdown, dashboard, code browser, git, pull requests, SQL console, Kubernetes viewer, modals, local prompts, MCP, settings, and the startup splash/tutorial).
 
